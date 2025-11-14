@@ -1,9 +1,22 @@
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+#if os(macOS)
+private let composerFieldBackground = Color(nsColor: .textBackgroundColor)
+#else
+private let composerFieldBackground = Color(uiColor: .secondarySystemBackground)
+#endif
 
 struct ContentView: View {
     @State private var draft = ""
     @State private var subthoughtDraft = ""
+    @State private var previousSubthoughtDraft = ""
+    @State private var subthoughtComposerKind: ThoughtKind = .trigger
     @State private var timeline: [Thought] = []
     @State private var selectedThoughtID: Thought.ID?
     @State private var draggingThought: Thought?
@@ -46,7 +59,24 @@ struct ContentView: View {
         VStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
                 TextField("Share a thought", text: $draft)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .padding(.vertical, 10)
+                    .padding(.leading, 12)
+                    .padding(.trailing, 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(composerFieldBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(ThoughtKind.trigger.tintColor, lineWidth: 2)
+                    )
+                    .overlay(alignment: .trailing) {
+                        Text(ThoughtKind.trigger.emoji)
+                            .font(.title3)
+                            .padding(.trailing, 12)
+                            .accessibilityHidden(true)
+                    }
                     .submitLabel(.send)
                     .focused($mainComposerIsFocused)
                     .onSubmit(postThought)
@@ -117,21 +147,65 @@ struct ContentView: View {
     }
 
     private var subColumn: some View {
-        VStack(spacing: 16) {
-            TextField("Add a subthought", text: $subthoughtDraft)
-                .textFieldStyle(.roundedBorder)
-                .disabled(selectedThought == nil)
-                .opacity(selectedThought == nil ? 0.5 : 1)
+        let composerDisabled = selectedThought == nil
+
+        return VStack(spacing: 16) {
+            TextField("", text: $subthoughtDraft)
+                .textFieldStyle(.plain)
+                .padding(.vertical, 10)
+                .padding(.leading, 12)
+                .padding(.trailing, 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(composerFieldBackground)
+                )
+                .overlay(alignment: .leading) {
+                    if subthoughtDraft.isEmpty {
+                        TypeBadge(kind: subthoughtComposerKind)
+                            .padding(.leading, 12)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(
+                            subthoughtComposerKind.tintColor.opacity(composerDisabled ? 0.4 : 1),
+                            lineWidth: 2
+                        )
+                )
+                .overlay(alignment: .trailing) {
+                    Text(subthoughtComposerKind.emoji)
+                        .font(.title3)
+                        .padding(.trailing, 12)
+                        .accessibilityHidden(true)
+                }
+                .disabled(composerDisabled)
+                .opacity(composerDisabled ? 0.5 : 1)
                 .submitLabel(.return)
                 .focused($subComposerIsFocused)
                 .onSubmit(postSubthought)
+                .accessibilityValue("Type: \(subthoughtComposerKind.displayName)")
+                .accessibilityLabel("Add a subthought")
+                .animation(.easeInOut(duration: 0.15), value: subthoughtComposerKind)
+                .onChange(of: subthoughtDraft) { newValue in
+                    handleNumericShortcutIfNeeded(newValue)
+                }
 
             ScrollView {
-                LazyVStack(spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     if let thought = selectedThought {
-                        ForEach(sortedSubthoughts(for: thought)) { subthought in
-                            subthoughtRow(subthought, in: thought)
-                            Divider()
+                        let sections = subthoughtSections(for: thought)
+                        ForEach(Array(sections.indices), id: \.self) { index in
+                            let section = sections[index]
+                            SubthoughtSectionHeader(kind: section.kind)
+                                .padding(.horizontal, 8)
+                                .padding(.top, index == 0 ? 0 : 16)
+                                .padding(.bottom, 4)
+
+                            ForEach(section.subthoughts) { subthought in
+                                subthoughtRow(subthought, in: thought)
+                                Divider()
+                            }
                         }
                         Color.clear
                             .frame(height: 32)
@@ -169,16 +243,15 @@ struct ContentView: View {
 
     @ViewBuilder
     private func subthoughtRow(_ subthought: Subthought, in thought: Thought) -> some View {
+        let allowsReorder = subthought.kind != .insight && !subthought.isCompleted
         let row = SubthoughtRow(
             subthought: subthought,
             toggleCompletion: { toggleSubthought(subthought, in: thought) },
             deleteSubthought: { deleteSubthought(subthought, in: thought) },
-            supportsReorder: !subthought.isCompleted
+            supportsReorder: allowsReorder
         )
 
-        if subthought.isCompleted {
-            row
-        } else {
+        if allowsReorder {
             row
                 .onDrag {
                     draggingSubthought = subthought
@@ -195,6 +268,8 @@ struct ContentView: View {
                         draggingParentID: $draggingSubthoughtParentID
                     )
                 )
+        } else {
+            row
         }
     }
 
@@ -240,7 +315,10 @@ struct ContentView: View {
         guard !trimmed.isEmpty else { return }
         guard let index = timeline.firstIndex(where: { $0.id == selectedThoughtID }) else { return }
 
-        timeline[index].subthoughts.insert(Subthought(text: trimmed), at: 0)
+        timeline[index].subthoughts.insert(
+            Subthought(text: trimmed, kind: subthoughtComposerKind),
+            at: 0
+        )
         subthoughtDraft = ""
         focusSubComposer()
     }
@@ -257,9 +335,25 @@ struct ContentView: View {
         timeline[thoughtIndex].subthoughts[subIndex].completedAt = timeline[thoughtIndex].subthoughts[subIndex].isCompleted ? Date() : nil
     }
 
-    private func sortedSubthoughts(for thought: Thought) -> [Subthought] {
-        let pending = thought.subthoughts.filter { !$0.isCompleted }
-        let completed = thought.subthoughts
+    private func subthoughtSections(for thought: Thought) -> [SubthoughtSection] {
+        ThoughtKind.allCases.compactMap { kind in
+            let ofKind = thought.subthoughts.filter { $0.kind == kind }
+            guard !ofKind.isEmpty else { return nil }
+
+            let sorted: [Subthought]
+            if kind == .insight {
+                sorted = ofKind.sorted { $0.createdAt > $1.createdAt }
+            } else {
+                sorted = sortSubthoughts(ofKind)
+            }
+
+            return SubthoughtSection(kind: kind, subthoughts: sorted)
+        }
+    }
+
+    private func sortSubthoughts(_ subthoughts: [Subthought]) -> [Subthought] {
+        let pending = subthoughts.filter { !$0.isCompleted }
+        let completed = subthoughts
             .filter { $0.isCompleted }
             .sorted { lhs, rhs in
                 let lhsDate = lhs.completedAt ?? lhs.createdAt
@@ -267,6 +361,19 @@ struct ContentView: View {
                 return lhsDate > rhsDate
             }
         return pending + completed
+    }
+
+    private func handleNumericShortcutIfNeeded(_ newValue: String) {
+        let fieldWasEmpty = previousSubthoughtDraft.isEmpty
+        defer { previousSubthoughtDraft = newValue }
+
+        guard fieldWasEmpty,
+              newValue.count == 1,
+              let digit = newValue.first,
+              let kind = ThoughtKind.shortcut(digit) else { return }
+
+        subthoughtComposerKind = kind
+        subthoughtDraft = ""
     }
 
     private func focusMainComposer() {
@@ -294,6 +401,7 @@ private struct ThoughtRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Button(action: toggleCompletion) {
                 Image(systemName: thought.isCompleted ? "checkmark.square.fill" : "square")
+                    .foregroundStyle(ThoughtKind.trigger.tintColor)
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(thought.isCompleted ? "Mark as not done" : "Mark as done")
@@ -342,16 +450,21 @@ private struct SubthoughtRow: View {
     let supportsReorder: Bool
 
     var body: some View {
+        let isInsight = subthought.kind == .insight
+        let showsCompletedState = isInsight || subthought.isCompleted
+        let shouldStrikethrough = subthought.isCompleted && !isInsight
+
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Button(action: toggleCompletion) {
-                Image(systemName: subthought.isCompleted ? "checkmark.square.fill" : "square")
+                Image(systemName: showsCompletedState ? "checkmark.square.fill" : "square")
+                    .foregroundStyle(subthought.kind.tintColor)
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(subthought.isCompleted ? "Mark as not done" : "Mark as done")
 
             Text(subthought.text)
                 .font(.body)
-                .strikethrough(subthought.isCompleted)
+                .strikethrough(shouldStrikethrough)
                 .foregroundStyle(subthought.isCompleted ? .secondary : .primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -368,6 +481,41 @@ private struct SubthoughtRow: View {
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 8)
+    }
+}
+
+private struct SubthoughtSection {
+    let kind: ThoughtKind
+    let subthoughts: [Subthought]
+}
+
+private struct SubthoughtSectionHeader: View {
+    let kind: ThoughtKind
+
+    var body: some View {
+        HStack {
+            Text(kind.sectionTitle)
+                .font(.caption)
+                .fontWeight(.semibold)
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct TypeBadge: View {
+    let kind: ThoughtKind
+
+    var body: some View {
+        Text(kind.displayName)
+            .font(.caption2)
+            .fontWeight(.semibold)
+            .foregroundStyle(kind.tintColor)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(kind.tintColor.opacity(0.12))
+            .clipShape(Capsule())
     }
 }
 
@@ -400,17 +548,83 @@ private struct Subthought: Identifiable, Equatable {
     let createdAt: Date
     var isCompleted: Bool
     var completedAt: Date?
+    var kind: ThoughtKind
 
     init(
         text: String,
         createdAt: Date = Date(),
         isCompleted: Bool = false,
-        completedAt: Date? = nil
+        completedAt: Date? = nil,
+        kind: ThoughtKind = .trigger
     ) {
         self.text = text
         self.createdAt = createdAt
         self.isCompleted = isCompleted
         self.completedAt = completedAt
+        self.kind = kind
+    }
+}
+
+private enum ThoughtKind: CaseIterable, Equatable {
+    case trigger
+    case insight
+    case prompt
+
+    var displayName: String {
+        switch self {
+        case .trigger:
+            return "Trigger"
+        case .insight:
+            return "Insight"
+        case .prompt:
+            return "Prompt"
+        }
+    }
+
+    var emoji: String {
+        switch self {
+        case .trigger:
+            return "🔥"
+        case .insight:
+            return "🔷"
+        case .prompt:
+            return "⚡️"
+        }
+    }
+
+    var tintColor: Color {
+        switch self {
+        case .trigger:
+            return Color(red: 0.93, green: 0.24, blue: 0.21)
+        case .insight:
+            return Color(red: 0.15, green: 0.45, blue: 0.84)
+        case .prompt:
+            return Color(red: 0.96, green: 0.75, blue: 0.25)
+        }
+    }
+
+    var sectionTitle: String {
+        switch self {
+        case .trigger:
+            return "Triggers"
+        case .insight:
+            return "Insights"
+        case .prompt:
+            return "Prompts"
+        }
+    }
+
+    static func shortcut(_ digit: Character) -> ThoughtKind? {
+        switch digit {
+        case "1":
+            return .trigger
+        case "2":
+            return .insight
+        case "3":
+            return .prompt
+        default:
+            return nil
+        }
     }
 }
 
