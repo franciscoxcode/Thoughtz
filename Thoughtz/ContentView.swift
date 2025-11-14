@@ -132,26 +132,39 @@ struct ContentView: View {
                 .font(.headline)
 
             HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1)
-                        .background(Circle().fill(Color.secondary.opacity(0.08)))
-                        .frame(width: 48, height: 48)
-                    Text(newPatientEmoji.isEmpty ? "🙂" : newPatientEmoji)
-                        .font(.system(size: 26))
-                        .frame(width: 48, height: 48)
-                }
+                EmojiAvatar(
+                    emoji: newPatientEmoji,
+                    size: 48,
+                    strokeColor: Color.secondary.opacity(0.4),
+                    strokeWidth: 1
+                )
 
                 VStack(alignment: .leading, spacing: 6) {
-                    TextField("Name", text: $newPatientName)
-                        .textFieldStyle(.plain)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(composerFieldBackground)
-                        )
-                        .focused($newPatientNameIsFocused)
+                    ZStack(alignment: .leading) {
+                        if newPatientName.isEmpty {
+                            Text("Name")
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .allowsHitTesting(false)
+                        }
+                        TextField("", text: $newPatientName)
+                            .textFieldStyle(.plain)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .foregroundStyle(.primary)
+                            .tint(.accentColor)
+                            .focused($newPatientNameIsFocused)
+                            .accessibilityLabel("Name")
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(composerFieldBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                    )
                 }
             }
 
@@ -504,8 +517,10 @@ struct ContentView: View {
     private func presentNewPatient() {
         newPatientName = ""
         newPatientEmoji = "🙂"
+        mainComposerIsFocused = false
+        subComposerIsFocused = false
         isPresentingNewPatient = true
-        DispatchQueue.main.async {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             newPatientNameIsFocused = true
         }
     }
@@ -784,21 +799,16 @@ private struct PatientStoryButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 8) {
-                ZStack {
-                    Circle()
-                        .strokeBorder(
-                            isSelected ? Color.accentColor : Color.secondary.opacity(0.4),
-                            lineWidth: isSelected ? 2.5 : 1.2
-                        )
-                        .background(Circle().fill(Color.secondary.opacity(0.08)))
-                        .frame(width: 42, height: 42)
-                    Text(patient.emoji)
-                        .font(.title)
-                }
-                Text(patient.name)
-                    .font(.caption)
-                    .fontWeight(isSelected ? .semibold : .regular)
+                VStack(spacing: 8) {
+                    EmojiAvatar(
+                        emoji: patient.emoji,
+                        size: 42,
+                        strokeColor: isSelected ? Color.accentColor : Color.secondary.opacity(0.4),
+                        strokeWidth: isSelected ? 2.5 : 1.2
+                    )
+                    Text(patient.name)
+                        .font(.caption)
+                        .fontWeight(isSelected ? .semibold : .regular)
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .lineLimit(1)
             }
@@ -845,6 +855,41 @@ private struct Patient: Identifiable, Equatable {
         self.name = name
         self.emoji = emoji
         self.thoughts = thoughts
+    }
+}
+
+private struct EmojiAvatar: View {
+    let emoji: String
+    var size: CGFloat = 48
+    var strokeColor: Color = Color.secondary.opacity(0.4)
+    var strokeWidth: CGFloat = 1
+    var fillColor: Color = Color.secondary.opacity(0.08)
+
+    private var displayEmoji: String {
+        let trimmed = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "🙂" : trimmed
+    }
+
+    var body: some View {
+        Circle()
+            .fill(fillColor)
+            .overlay(
+                Circle()
+                    .strokeBorder(strokeColor, lineWidth: strokeWidth)
+            )
+            .frame(width: size, height: size)
+            .overlay {
+                GeometryReader { proxy in
+                    Text(displayEmoji)
+                        .font(.system(size: size * 0.6))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 }
 
