@@ -8,8 +8,10 @@ import UIKit
 
 #if os(macOS)
 private let composerFieldBackground = Color(nsColor: .textBackgroundColor)
+private let sheetBackground = Color(nsColor: .windowBackgroundColor)
 #else
 private let composerFieldBackground = Color(uiColor: .secondarySystemBackground)
+private let sheetBackground = Color(uiColor: .systemBackground)
 #endif
 
 struct ContentView: View {
@@ -17,19 +19,36 @@ struct ContentView: View {
     @State private var subthoughtDraft = ""
     @State private var previousSubthoughtDraft = ""
     @State private var subthoughtComposerKind: ThoughtKind = .trigger
-    @State private var timeline: [Thought] = []
+    @State private var patients: [Patient] = Patient.samples
+    @State private var selectedPatientID: Patient.ID? = Patient.samples.first?.id
     @State private var selectedThoughtID: Thought.ID?
     @State private var draggingThought: Thought?
     @State private var draggingSubthought: Subthought?
     @State private var draggingSubthoughtParentID: Thought.ID?
+    @State private var isPresentingNewPatient = false
+    @State private var newPatientName = ""
+    @State private var newPatientEmoji = "🙂"
     @FocusState private var mainComposerIsFocused: Bool
     @FocusState private var subComposerIsFocused: Bool
+    @FocusState private var newPatientNameIsFocused: Bool
 
     private let characterLimit = 140
+    private let emojiSuggestions = [
+        "🙂", "😀", "🫶", "🤍", "🔥", "🌿", "🌸", "🌼", "🌙", "🌊", "🌤", "🌵",
+        "✨", "⚡️", "🎯", "🎧", "🎸", "📚", "🧠", "💡", "🎨", "🧘", "🥑", "☕️"
+    ]
     private var isAtCharacterLimit: Bool { draft.count >= characterLimit }
+    private var selectedPatient: Patient? {
+        guard let selectedPatientID else { return nil }
+        return patients.first { $0.id == selectedPatientID }
+    }
+    private var selectedTimeline: [Thought] {
+        guard let selectedPatient else { return [] }
+        return selectedPatient.thoughts
+    }
     private var sortedTimeline: [Thought] {
-        let pending = timeline.filter { !$0.isCompleted }
-        let completed = timeline
+        let pending = selectedTimeline.filter { !$0.isCompleted }
+        let completed = selectedTimeline
             .filter { $0.isCompleted }
             .sorted { lhs, rhs in
                 let lhsDate = lhs.completedAt ?? lhs.createdAt
@@ -39,24 +58,160 @@ struct ContentView: View {
         return pending + completed
     }
     private var selectedThought: Thought? {
-        timeline.first { $0.id == selectedThoughtID }
+        selectedTimeline.first { $0.id == selectedThoughtID }
+    }
+    private var selectedThoughtsBinding: Binding<[Thought]>? {
+        guard let selectedPatientID,
+              let index = patients.firstIndex(where: { $0.id == selectedPatientID }) else { return nil }
+        return Binding(
+            get: { patients[index].thoughts },
+            set: { patients[index].thoughts = $0 }
+        )
+    }
+    private var selectedPatientIndex: Int? {
+        guard let selectedPatientID else { return nil }
+        return patients.firstIndex { $0.id == selectedPatientID }
+    }
+    private var canSaveNewPatient: Bool {
+        !newPatientName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 24) {
-            mainColumn
-            Divider()
-                .frame(maxHeight: .infinity)
-                .overlay(Color.secondary.opacity(0.2))
-            subColumn
+        ZStack {
+            HStack(alignment: .top, spacing: 10) {
+                patientColumn
+                Divider()
+                    .frame(maxHeight: .infinity)
+                    .overlay(Color.secondary.opacity(0.2))
+                mainColumn
+                Divider()
+                    .frame(maxHeight: .infinity)
+                    .overlay(Color.secondary.opacity(0.2))
+                subColumn
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            if isPresentingNewPatient {
+                Color.black.opacity(0.25)
+                    .ignoresSafeArea()
+                    .onTapGesture(perform: dismissNewPatient)
+
+                addPatientOverlay
+                    .transition(.scale.combined(with: .opacity))
+            }
         }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(.easeInOut(duration: 0.2), value: isPresentingNewPatient)
         .onAppear(perform: focusMainComposer)
+    }
+
+    private var patientColumn: some View {
+        VStack(spacing: 12) {
+            AddPatientButton(action: presentNewPatient)
+
+            ScrollView {
+                VStack(spacing: 14) {
+                    ForEach(patients) { patient in
+                        PatientStoryButton(
+                            patient: patient,
+                            isSelected: patient.id == selectedPatientID,
+                            action: { selectPatient(patient) }
+                        )
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .frame(width: 70, alignment: .top)
+    }
+
+    private var addPatientOverlay: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("New Person")
+                .font(.headline)
+
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1)
+                        .background(Circle().fill(Color.secondary.opacity(0.08)))
+                        .frame(width: 48, height: 48)
+                    Text(newPatientEmoji.isEmpty ? "🙂" : newPatientEmoji)
+                        .font(.system(size: 26))
+                        .frame(width: 48, height: 48)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("Name", text: $newPatientName)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(composerFieldBackground)
+                        )
+                        .focused($newPatientNameIsFocused)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Emoji quick pick")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(emojiSuggestions, id: \.self) { emoji in
+                            Button(action: {
+                                newPatientEmoji = emoji
+                            }) {
+                                Text(emoji)
+                                    .font(.title3)
+                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 10)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .fill(emoji == newPatientEmoji ? Color.accentColor.opacity(0.2) : Color.clear)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            HStack {
+                Button("Cancel", role: .cancel, action: dismissNewPatient)
+                    .buttonStyle(.bordered)
+
+                Spacer()
+
+                Button("Save", action: saveNewPatient)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSaveNewPatient)
+            }
+        }
+        .padding(20)
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(sheetBackground)
+                .shadow(radius: 20)
+        )
+        .frame(maxWidth: 320)
+        .onAppear {
+            DispatchQueue.main.async {
+                newPatientNameIsFocused = true
+            }
+        }
+        .onDisappear {
+            newPatientNameIsFocused = false
+        }
     }
 
     private var mainColumn: some View {
         VStack(spacing: 16) {
+            let composerDisabled = selectedPatient == nil
             VStack(alignment: .leading, spacing: 8) {
                 TextField("Share a thought", text: $draft)
                     .textFieldStyle(.plain)
@@ -84,8 +239,10 @@ struct ContentView: View {
                         guard newValue.count <= characterLimit else {
                             draft = String(newValue.prefix(characterLimit))
                             return
-                        }
                     }
+                }
+                .disabled(composerDisabled)
+                .opacity(composerDisabled ? 0.5 : 1)
                 if isAtCharacterLimit {
                     Text("Character limit reached (\(characterLimit)).")
                         .font(.caption)
@@ -94,21 +251,51 @@ struct ContentView: View {
             }
 
             ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(sortedTimeline) { thought in
-                        mainRow(for: thought)
-                        Divider()
-                    }
-                    Color.clear
-                        .frame(height: 32)
-                        .onDrop(
-                            of: [UTType.plainText],
-                            delegate: ThoughtDropDelegate(
-                                targetThought: nil,
-                                timeline: $timeline,
-                                draggingThought: $draggingThought
+                if let thoughtsBinding = selectedThoughtsBinding, !sortedTimeline.isEmpty {
+                    LazyVStack(spacing: 0) {
+                        ForEach(sortedTimeline) { thought in
+                            mainRow(for: thought, timelineBinding: thoughtsBinding)
+                            Divider()
+                        }
+                        Color.clear
+                            .frame(height: 32)
+                            .onDrop(
+                                of: [UTType.plainText],
+                                delegate: ThoughtDropDelegate(
+                                    targetThought: nil,
+                                    timeline: thoughtsBinding,
+                                    draggingThought: $draggingThought
+                                )
                             )
-                        )
+                    }
+                } else if selectedPatient != nil {
+                    VStack(spacing: 8) {
+                        Image(systemName: "text.badge.plus")
+                            .font(.title)
+                            .foregroundStyle(.secondary)
+                        Text("No thoughts yet")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text("Share a thought for this person to get started.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "person.crop.circle")
+                            .font(.title)
+                            .foregroundStyle(.secondary)
+                        Text("No person selected")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text("Pick someone on the left to see their thoughts.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -117,7 +304,7 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private func mainRow(for thought: Thought) -> some View {
+    private func mainRow(for thought: Thought, timelineBinding: Binding<[Thought]>) -> some View {
         let row = ThoughtRow(
             thought: thought,
             isSelected: thought.id == selectedThoughtID,
@@ -139,7 +326,7 @@ struct ContentView: View {
                     of: [UTType.plainText],
                     delegate: ThoughtDropDelegate(
                         targetThought: thought,
-                        timeline: $timeline,
+                        timeline: timelineBinding,
                         draggingThought: $draggingThought
                     )
                 )
@@ -193,7 +380,8 @@ struct ContentView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if let thought = selectedThought {
+                    if let thought = selectedThought,
+                       let thoughtsBinding = selectedThoughtsBinding {
                         let sections = subthoughtSections(for: thought)
                         ForEach(Array(sections.indices), id: \.self) { index in
                             let section = sections[index]
@@ -203,7 +391,7 @@ struct ContentView: View {
                                 .padding(.bottom, 4)
 
                             ForEach(section.subthoughts) { subthought in
-                                subthoughtRow(subthought, in: thought)
+                                subthoughtRow(subthought, in: thought, timelineBinding: thoughtsBinding)
                                 Divider()
                             }
                         }
@@ -214,11 +402,25 @@ struct ContentView: View {
                                 delegate: SubthoughtDropDelegate(
                                     targetSubthought: nil,
                                     parentThoughtID: thought.id,
-                                    timeline: $timeline,
+                                    timeline: thoughtsBinding,
                                     draggingSubthought: $draggingSubthought,
                                     draggingParentID: $draggingSubthoughtParentID
                                 )
                             )
+                    } else if selectedPatient == nil {
+                        VStack(spacing: 8) {
+                            Image(systemName: "person.3")
+                                .font(.title)
+                                .foregroundStyle(.secondary)
+                            Text("Select a person")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text("Pick someone on the left to explore their thoughts.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
                     } else {
                         VStack(spacing: 8) {
                             Image(systemName: "square.and.pencil")
@@ -227,7 +429,7 @@ struct ContentView: View {
                             Text("No thought selected")
                                 .font(.headline)
                                 .foregroundStyle(.primary)
-                            Text("Pick a thought on the left to see its subthoughts.")
+                            Text("Pick a thought in the middle column to see its subthoughts.")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         }
@@ -242,7 +444,11 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private func subthoughtRow(_ subthought: Subthought, in thought: Thought) -> some View {
+    private func subthoughtRow(
+        _ subthought: Subthought,
+        in thought: Thought,
+        timelineBinding: Binding<[Thought]>
+    ) -> some View {
         let allowsReorder = subthought.kind != .insight && !subthought.isCompleted
         let row = SubthoughtRow(
             subthought: subthought,
@@ -263,7 +469,7 @@ struct ContentView: View {
                     delegate: SubthoughtDropDelegate(
                         targetSubthought: subthought,
                         parentThoughtID: thought.id,
-                        timeline: $timeline,
+                        timeline: timelineBinding,
                         draggingSubthought: $draggingSubthought,
                         draggingParentID: $draggingSubthoughtParentID
                     )
@@ -277,13 +483,17 @@ struct ContentView: View {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        timeline.insert(Thought(text: trimmed), at: 0)
+        guard let patientIndex = selectedPatientIndex else { return }
+
+        patients[patientIndex].thoughts.insert(Thought(text: trimmed), at: 0)
         draft = ""
         focusMainComposer()
     }
 
     private func deleteThought(_ thought: Thought) {
-        timeline.removeAll { $0.id == thought.id }
+        guard let patientIndex = selectedPatientIndex else { return }
+
+        patients[patientIndex].thoughts.removeAll { $0.id == thought.id }
         if selectedThoughtID == thought.id {
             selectedThoughtID = nil
             subthoughtDraft = ""
@@ -291,10 +501,52 @@ struct ContentView: View {
         }
     }
 
+    private func presentNewPatient() {
+        newPatientName = ""
+        newPatientEmoji = "🙂"
+        isPresentingNewPatient = true
+        DispatchQueue.main.async {
+            newPatientNameIsFocused = true
+        }
+    }
+
+    private func dismissNewPatient() {
+        isPresentingNewPatient = false
+        newPatientNameIsFocused = false
+    }
+
+    private func saveNewPatient() {
+        let trimmedName = newPatientName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return }
+
+        let emoji = newPatientEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sanitizedEmoji = emoji.isEmpty ? "🙂" : emoji
+
+        let patient = Patient(name: trimmedName, emoji: sanitizedEmoji)
+        patients.insert(patient, at: 0)
+        selectedPatientID = patient.id
+        selectedThoughtID = nil
+        subthoughtDraft = ""
+        draft = ""
+        dismissNewPatient()
+        focusMainComposer()
+    }
+
+    private func selectPatient(_ patient: Patient) {
+        selectedPatientID = patient.id
+        selectedThoughtID = nil
+        subthoughtDraft = ""
+        subComposerIsFocused = false
+        focusMainComposer()
+    }
+
     private func toggleCompletion(_ thought: Thought) {
-        guard let index = timeline.firstIndex(where: { $0.id == thought.id }) else { return }
-        timeline[index].isCompleted.toggle()
-        timeline[index].completedAt = timeline[index].isCompleted ? Date() : nil
+        guard let patientIndex = selectedPatientIndex,
+              let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == thought.id }) else { return }
+
+        patients[patientIndex].thoughts[thoughtIndex].isCompleted.toggle()
+        let isCompleted = patients[patientIndex].thoughts[thoughtIndex].isCompleted
+        patients[patientIndex].thoughts[thoughtIndex].completedAt = isCompleted ? Date() : nil
     }
 
     private func selectThought(_ thought: Thought) {
@@ -310,12 +562,13 @@ struct ContentView: View {
     }
 
     private func postSubthought() {
-        guard let selectedThoughtID else { return }
+        guard let selectedThoughtID,
+              let patientIndex = selectedPatientIndex,
+              let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == selectedThoughtID }) else { return }
         let trimmed = subthoughtDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard let index = timeline.firstIndex(where: { $0.id == selectedThoughtID }) else { return }
 
-        timeline[index].subthoughts.insert(
+        patients[patientIndex].thoughts[thoughtIndex].subthoughts.insert(
             Subthought(text: trimmed, kind: subthoughtComposerKind),
             at: 0
         )
@@ -324,15 +577,20 @@ struct ContentView: View {
     }
 
     private func deleteSubthought(_ subthought: Subthought, in thought: Thought) {
-        guard let thoughtIndex = timeline.firstIndex(where: { $0.id == thought.id }) else { return }
-        timeline[thoughtIndex].subthoughts.removeAll { $0.id == subthought.id }
+        guard let patientIndex = selectedPatientIndex,
+              let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == thought.id }) else { return }
+
+        patients[patientIndex].thoughts[thoughtIndex].subthoughts.removeAll { $0.id == subthought.id }
     }
 
     private func toggleSubthought(_ subthought: Subthought, in thought: Thought) {
-        guard let thoughtIndex = timeline.firstIndex(where: { $0.id == thought.id }) else { return }
-        guard let subIndex = timeline[thoughtIndex].subthoughts.firstIndex(where: { $0.id == subthought.id }) else { return }
-        timeline[thoughtIndex].subthoughts[subIndex].isCompleted.toggle()
-        timeline[thoughtIndex].subthoughts[subIndex].completedAt = timeline[thoughtIndex].subthoughts[subIndex].isCompleted ? Date() : nil
+        guard let patientIndex = selectedPatientIndex,
+              let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == thought.id }),
+              let subIndex = patients[patientIndex].thoughts[thoughtIndex].subthoughts.firstIndex(where: { $0.id == subthought.id }) else { return }
+
+        patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].isCompleted.toggle()
+        let isCompleted = patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].isCompleted
+        patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].completedAt = isCompleted ? Date() : nil
     }
 
     private func subthoughtSections(for thought: Thought) -> [SubthoughtSection] {
@@ -519,6 +777,77 @@ private struct TypeBadge: View {
     }
 }
 
+private struct PatientStoryButton: View {
+    let patient: Patient
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(
+                            isSelected ? Color.accentColor : Color.secondary.opacity(0.4),
+                            lineWidth: isSelected ? 2.5 : 1.2
+                        )
+                        .background(Circle().fill(Color.secondary.opacity(0.08)))
+                        .frame(width: 42, height: 42)
+                    Text(patient.emoji)
+                        .font(.title)
+                }
+                Text(patient.name)
+                    .font(.caption)
+                    .fontWeight(isSelected ? .semibold : .regular)
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+            }
+            .frame(width: 70)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct AddPatientButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1.2)
+                        .background(Circle().fill(Color.secondary.opacity(0.08)))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "plus")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                }
+                Text("Add")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 70)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct Patient: Identifiable, Equatable {
+    let id = UUID()
+    let name: String
+    let emoji: String
+    var thoughts: [Thought]
+
+    init(name: String, emoji: String, thoughts: [Thought] = []) {
+        self.name = name
+        self.emoji = emoji
+        self.thoughts = thoughts
+    }
+}
+
 private struct Thought: Identifiable, Equatable {
     let id = UUID()
     let text: String
@@ -563,6 +892,56 @@ private struct Subthought: Identifiable, Equatable {
         self.completedAt = completedAt
         self.kind = kind
     }
+}
+
+private extension Patient {
+    static let samples: [Patient] = [
+        Patient(
+            name: "Ana",
+            emoji: "🌿",
+            thoughts: [
+                Thought(
+                    text: "Talked through morning anxiety triggers",
+                    subthoughts: [
+                        Subthought(text: "Breathing exercise before coffee", kind: .prompt),
+                        Subthought(text: "Anxiety dropped after walk", kind: .insight)
+                    ]
+                ),
+                Thought(
+                    text: "Prep for upcoming presentation",
+                    subthoughts: [
+                        Subthought(text: "Outline story arc", kind: .prompt)
+                    ]
+                )
+            ]
+        ),
+        Patient(
+            name: "Luis",
+            emoji: "🎸",
+            thoughts: [
+                Thought(
+                    text: "Reflect on rehearsal feedback",
+                    subthoughts: [
+                        Subthought(text: "Noticed tension on second verse", kind: .insight),
+                        Subthought(text: "Try slower warmup", kind: .prompt)
+                    ]
+                )
+            ]
+        ),
+        Patient(
+            name: "Maya",
+            emoji: "✨",
+            thoughts: [
+                Thought(
+                    text: "Celebrate small wins this week",
+                    subthoughts: [
+                        Subthought(text: "Shared gratitude note", kind: .trigger),
+                        Subthought(text: "Client call felt calmer", kind: .insight)
+                    ]
+                )
+            ]
+        )
+    ]
 }
 
 private enum ThoughtKind: CaseIterable, Equatable {
