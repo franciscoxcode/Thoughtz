@@ -1,18 +1,12 @@
+// The entire view is macOS-only, so hide it on iOS builds.
+#if os(macOS)
+
 import SwiftUI
 import UniformTypeIdentifiers
-#if os(macOS)
 import AppKit
-#else
-import UIKit
-#endif
 
-#if os(macOS)
 private let composerFieldBackground = Color(nsColor: .textBackgroundColor)
 private let sheetBackground = Color(nsColor: .windowBackgroundColor)
-#else
-private let composerFieldBackground = Color(uiColor: .secondarySystemBackground)
-private let sheetBackground = Color(uiColor: .systemBackground)
-#endif
 
 struct MacRootView: View {
     @StateObject private var viewModel = ThoughtzViewModel()
@@ -956,3 +950,5 @@ private struct SubthoughtDropDelegate: DropDelegate {
 #Preview {
     MacRootView()
 }
+
+#endif
