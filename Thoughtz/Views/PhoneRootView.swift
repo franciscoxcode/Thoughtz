@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
 
 struct PhoneRootView: View {
     @StateObject private var viewModel = ThoughtzViewModel()
@@ -42,6 +43,8 @@ private struct PhoneThoughtsView: View {
     var openSubthoughts: (Thought) -> Void
 
     @FocusState private var composerFocused: Bool
+    @State private var editingThoughtID: Thought.ID?
+    @State private var editingThoughtText = ""
 
     private var composerDisabled: Bool { viewModel.selectedPatient == nil }
 
@@ -66,10 +69,7 @@ private struct PhoneThoughtsView: View {
                         .opacity(composerDisabled ? 0.4 : 1)
                         .onSubmit(postThought)
                         .onChange(of: viewModel.draft) { _, newValue in
-                            guard newValue.count <= viewModel.characterLimit else {
-                                viewModel.draft = String(newValue.prefix(viewModel.characterLimit))
-                                return
-                            }
+                            handleThoughtDraftChange(newValue)
                         }
                     if viewModel.isAtCharacterLimit {
                         Text("Límite de \(viewModel.characterLimit) caracteres alcanzado")
@@ -84,10 +84,11 @@ private struct PhoneThoughtsView: View {
             .padding(.top, 12)
         }
         .navigationTitle("Thoughts")
-        .toolbarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: focusComposer)
         .onChange(of: viewModel.selectedPatientID) { _, _ in
             focusComposer()
+            cancelThoughtEditing()
         }
     }
 
@@ -104,15 +105,36 @@ private struct PhoneThoughtsView: View {
             } else {
                 LazyVStack(spacing: 12) {
                     ForEach(viewModel.sortedTimeline) { thought in
-                        PhoneThoughtCard(
-                            thought: thought,
-                            isSelected: thought.id == viewModel.selectedThoughtID,
-                            toggleCompletion: { viewModel.toggleCompletion(thought) },
-                            deleteThought: { viewModel.deleteThought(thought) }
-                        )
-                        .onTapGesture {
-                            viewModel.selectedThoughtID = thought.id
-                            openSubthoughts(thought)
+                        if editingThoughtID == thought.id {
+                            PhoneThoughtCard(
+                                thought: thought,
+                                isSelected: thought.id == viewModel.selectedThoughtID,
+                                isEditing: true,
+                                editingText: editingThoughtText,
+                                onEditingTextChange: { editingThoughtText = $0 },
+                                toggleCompletion: { viewModel.toggleCompletion(thought) },
+                                deleteThought: { viewModel.deleteThought(thought) },
+                                beginEditing: { beginEditingThought(thought) },
+                                commitEditing: commitThoughtEditing,
+                                cancelEditing: cancelThoughtEditing
+                            )
+                        } else {
+                            PhoneThoughtCard(
+                                thought: thought,
+                                isSelected: thought.id == viewModel.selectedThoughtID,
+                                isEditing: false,
+                                editingText: editingThoughtText,
+                                onEditingTextChange: { editingThoughtText = $0 },
+                                toggleCompletion: { viewModel.toggleCompletion(thought) },
+                                deleteThought: { viewModel.deleteThought(thought) },
+                                beginEditing: { beginEditingThought(thought) },
+                                commitEditing: commitThoughtEditing,
+                                cancelEditing: cancelThoughtEditing
+                            )
+                            .onTapGesture {
+                                viewModel.selectedThoughtID = thought.id
+                                openSubthoughts(thought)
+                            }
                         }
                     }
                 }
@@ -146,6 +168,39 @@ private struct PhoneThoughtsView: View {
             composerFocused = true
         }
     }
+
+    private func handleThoughtDraftChange(_ newValue: String) {
+        if let newline = newValue.firstIndex(of: "\n") {
+            let trimmed = String(newValue[..<newline])
+            viewModel.draft = trimmed
+            postThought()
+            return
+        }
+
+        if newValue.count > viewModel.characterLimit {
+            viewModel.draft = String(newValue.prefix(viewModel.characterLimit))
+        }
+    }
+
+    private func beginEditingThought(_ thought: Thought) {
+        editingThoughtID = thought.id
+        editingThoughtText = thought.text
+        composerFocused = false
+    }
+
+    private func commitThoughtEditing() {
+        guard let editingThoughtID else { return }
+        let trimmed = editingThoughtText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        viewModel.updateThought(editingThoughtID, newText: trimmed)
+        cancelThoughtEditing()
+        focusComposer()
+    }
+
+    private func cancelThoughtEditing() {
+        editingThoughtID = nil
+        editingThoughtText = ""
+    }
 }
 
 private struct PhoneSubthoughtsView: View {
@@ -154,6 +209,8 @@ private struct PhoneSubthoughtsView: View {
     var presentNewPatient: () -> Void
 
     @FocusState private var composerFocused: Bool
+    @State private var editingSubthoughtID: Subthought.ID?
+    @State private var editingSubthoughtText = ""
 
     private var thought: Thought? {
         if viewModel.selectedThought?.id == thoughtID {
@@ -171,13 +228,7 @@ private struct PhoneSubthoughtsView: View {
                 PatientRibbon(viewModel: viewModel, presentNewPatient: presentNewPatient)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Menu {
-                        ForEach(ThoughtKind.allCases, id: \.self) { kind in
-                            Button(action: { viewModel.subthoughtComposerKind = kind }) {
-                                Label(kind.displayName, systemImage: kindMenuIcon(kind))
-                            }
-                        }
-                    } label: {
+                    Button(action: cycleComposerKind) {
                         ThoughtKindChip(kind: viewModel.subthoughtComposerKind)
                     }
                     .disabled(composerDisabled)
@@ -197,7 +248,7 @@ private struct PhoneSubthoughtsView: View {
                         .focused($composerFocused)
                         .onSubmit(postSubthought)
                         .onChange(of: viewModel.subthoughtDraft) { _, newValue in
-                            viewModel.handleNumericShortcutIfNeeded(newValue)
+                            handleSubthoughtDraftChange(newValue)
                         }
                 }
 
@@ -214,6 +265,7 @@ private struct PhoneSubthoughtsView: View {
         }
         .onChange(of: viewModel.selectedThoughtID) { _, _ in
             focusComposer()
+            cancelSubthoughtEditing()
         }
     }
 
@@ -243,7 +295,13 @@ private struct PhoneSubthoughtsView: View {
                                     PhoneSubthoughtCard(
                                         subthought: subthought,
                                         toggleCompletion: { viewModel.toggleSubthought(subthought, in: thought) },
-                                        deleteSubthought: { viewModel.deleteSubthought(subthought, in: thought) }
+                                        deleteSubthought: { viewModel.deleteSubthought(subthought, in: thought) },
+                                        isEditing: editingSubthoughtID == subthought.id,
+                                        editingText: editingSubthoughtText,
+                                        onEditingTextChange: { editingSubthoughtText = $0 },
+                                        beginEditing: { beginEditingSubthought(subthought) },
+                                        commitEditing: commitSubthoughtEditing,
+                                        cancelEditing: cancelSubthoughtEditing
                                     )
                                 }
                             }
@@ -274,15 +332,41 @@ private struct PhoneSubthoughtsView: View {
         }
     }
 
-    private func kindMenuIcon(_ kind: ThoughtKind) -> String {
-        switch kind {
-        case .trigger:
-            return "flame"
-        case .insight:
-            return "sparkles"
-        case .prompt:
-            return "bolt"
+    private func cycleComposerKind() {
+        guard let currentIndex = ThoughtKind.allCases.firstIndex(of: viewModel.subthoughtComposerKind) else { return }
+        let nextIndex = (currentIndex + 1) % ThoughtKind.allCases.count
+        viewModel.subthoughtComposerKind = ThoughtKind.allCases[nextIndex]
+    }
+
+    private func handleSubthoughtDraftChange(_ newValue: String) {
+        if let newline = newValue.firstIndex(of: "\n") {
+            let trimmed = String(newValue[..<newline])
+            viewModel.subthoughtDraft = trimmed
+            postSubthought()
+            return
         }
+
+        viewModel.handleNumericShortcutIfNeeded(newValue)
+    }
+
+    private func beginEditingSubthought(_ subthought: Subthought) {
+        editingSubthoughtID = subthought.id
+        editingSubthoughtText = subthought.text
+        composerFocused = false
+    }
+
+    private func commitSubthoughtEditing() {
+        guard let editingSubthoughtID else { return }
+        let trimmed = editingSubthoughtText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        viewModel.updateSubthought(editingSubthoughtID, in: thoughtID, newText: trimmed)
+        cancelSubthoughtEditing()
+        focusComposer()
+    }
+
+    private func cancelSubthoughtEditing() {
+        editingSubthoughtID = nil
+        editingSubthoughtText = ""
     }
 }
 
@@ -363,10 +447,21 @@ private struct AddPatientCircle: View {
 private struct PhoneThoughtCard: View {
     let thought: Thought
     let isSelected: Bool
+    var isEditing: Bool
+    var editingText: String
+    var onEditingTextChange: (String) -> Void
     var toggleCompletion: () -> Void
     var deleteThought: () -> Void
+    var beginEditing: () -> Void
+    var commitEditing: () -> Void
+    var cancelEditing: () -> Void
 
     var body: some View {
+        let editingBinding = Binding(
+            get: { editingText },
+            set: { onEditingTextChange($0) }
+        )
+
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
                 Button(action: toggleCompletion) {
@@ -377,10 +472,25 @@ private struct PhoneThoughtCard: View {
                 .buttonStyle(.plain)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(thought.text)
-                        .font(.body)
-                        .foregroundStyle(thought.isCompleted ? .secondary : .primary)
-                        .strikethrough(thought.isCompleted)
+                    if isEditing {
+                        SelectableTextView(
+                            text: editingBinding,
+                            isFirstResponder: isEditing,
+                            onCommit: commitEditing
+                        )
+                        .frame(minHeight: 36)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground)))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.accentColor.opacity(0.6), lineWidth: 1)
+                        )
+                    } else {
+                        Text(thought.text)
+                            .font(.body)
+                            .foregroundStyle(thought.isCompleted ? .secondary : .primary)
+                            .strikethrough(thought.isCompleted)
+                    }
                     HStack(spacing: 8) {
                         Text(thought.createdAt, style: .time)
                             .font(.caption2)
@@ -398,12 +508,23 @@ private struct PhoneThoughtCard: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 18) {
-                Button(role: .destructive, action: deleteThought) {
-                    Label("Borrar", systemImage: "trash")
+                if isEditing {
+                    Button("Cancelar", action: cancelEditing)
                         .font(.caption)
+                    Button("Guardar", action: commitEditing)
+                        .font(.caption)
+                } else {
+                    Button(action: beginEditing) {
+                        Label("Editar", systemImage: "pencil")
+                            .font(.caption)
+                    }
+                    Button(role: .destructive, action: deleteThought) {
+                        Label("Borrar", systemImage: "trash")
+                            .font(.caption)
+                    }
                 }
-                .buttonStyle(.borderless)
             }
+            .buttonStyle(.borderless)
             .padding(.leading, 40)
         }
         .padding(14)
@@ -419,8 +540,19 @@ private struct PhoneSubthoughtCard: View {
     let subthought: Subthought
     var toggleCompletion: () -> Void
     var deleteSubthought: () -> Void
+    var isEditing: Bool
+    var editingText: String
+    var onEditingTextChange: (String) -> Void
+    var beginEditing: () -> Void
+    var commitEditing: () -> Void
+    var cancelEditing: () -> Void
 
     var body: some View {
+        let editingBinding = Binding(
+            get: { editingText },
+            set: { onEditingTextChange($0) }
+        )
+
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
                 Button(action: toggleCompletion) {
@@ -434,19 +566,45 @@ private struct PhoneSubthoughtCard: View {
                         ThoughtKindChip(kind: subthought.kind)
                         Spacer()
                     }
-                    Text(subthought.text)
-                        .font(.subheadline)
-                        .foregroundStyle(subthought.isCompleted ? .secondary : .primary)
-                        .strikethrough(subthought.isCompleted)
+                    if isEditing {
+                        SelectableTextView(
+                            text: editingBinding,
+                            isFirstResponder: isEditing,
+                            onCommit: commitEditing
+                        )
+                        .frame(minHeight: 36)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground)))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.accentColor.opacity(0.6), lineWidth: 1)
+                        )
+                    } else {
+                        Text(subthought.text)
+                            .font(.subheadline)
+                            .foregroundStyle(subthought.isCompleted ? .secondary : .primary)
+                            .strikethrough(subthought.isCompleted)
+                    }
                     Text(subthought.createdAt, style: .time)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
             }
             HStack(spacing: 18) {
-                Button(role: .destructive, action: deleteSubthought) {
-                    Label("Borrar", systemImage: "trash")
+                if isEditing {
+                    Button("Cancelar", action: cancelEditing)
                         .font(.caption)
+                    Button("Guardar", action: commitEditing)
+                        .font(.caption)
+                } else {
+                    Button(action: beginEditing) {
+                        Label("Editar", systemImage: "pencil")
+                            .font(.caption)
+                    }
+                    Button(role: .destructive, action: deleteSubthought) {
+                        Label("Borrar", systemImage: "trash")
+                            .font(.caption)
+                    }
                 }
             }
             .buttonStyle(.borderless)
@@ -475,6 +633,72 @@ private struct ThoughtKindChip: View {
         .background(kind.tintColor.opacity(0.15))
         .foregroundStyle(kind.tintColor)
         .clipShape(Capsule())
+    }
+}
+
+private struct SelectableTextView: UIViewRepresentable {
+    @Binding var text: String
+    var isFirstResponder: Bool
+    var onCommit: () -> Void
+
+    func makeUIView(context: Context) -> UITextView {
+        let textView = UITextView()
+        textView.delegate = context.coordinator
+        textView.isScrollEnabled = false
+        textView.backgroundColor = .clear
+        textView.font = UIFont.preferredFont(forTextStyle: .body)
+        textView.returnKeyType = .done
+        textView.textContainerInset = .zero
+        textView.textContainer.lineFragmentPadding = 0
+        textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return textView
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        if uiView.text != text {
+            uiView.text = text
+        }
+
+        if isFirstResponder {
+            if !uiView.isFirstResponder {
+                uiView.becomeFirstResponder()
+                DispatchQueue.main.async {
+                    uiView.selectedRange = NSRange(location: 0, length: uiView.text.count)
+                }
+            }
+        } else if uiView.isFirstResponder {
+            uiView.resignFirstResponder()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        private var parent: SelectableTextView
+
+        init(parent: SelectableTextView) {
+            self.parent = parent
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            DispatchQueue.main.async {
+                textView.selectedRange = NSRange(location: 0, length: textView.text.count)
+            }
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            parent.text = textView.text ?? ""
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if text == "\n" {
+                parent.onCommit()
+                return false
+            }
+            return true
+        }
     }
 }
 
