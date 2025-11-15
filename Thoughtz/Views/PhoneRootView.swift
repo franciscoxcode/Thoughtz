@@ -562,10 +562,6 @@ private struct PhoneSubthoughtCard: View {
                 .buttonStyle(.plain)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        ThoughtKindChip(kind: subthought.kind)
-                        Spacer()
-                    }
                     if isEditing {
                         SelectableTextView(
                             text: editingBinding,
@@ -589,6 +585,7 @@ private struct PhoneSubthoughtCard: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 18) {
                 if isEditing {
