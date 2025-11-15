@@ -173,6 +173,19 @@ final class ThoughtzViewModel: ObservableObject {
         }
     }
 
+    func updateThought(_ thoughtID: Thought.ID, newText: String) {
+        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let selectedPatientID else { return }
+
+        updatePatients { patients in
+            guard let patientIndex = patients.firstIndex(where: { $0.id == selectedPatientID }),
+                  let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == thoughtID }) else { return false }
+            patients[patientIndex].thoughts[thoughtIndex].text = trimmed
+            return true
+        }
+    }
+
     @discardableResult
     func postSubthought() -> Bool {
         guard let selectedThoughtID,
@@ -219,6 +232,20 @@ final class ThoughtzViewModel: ObservableObject {
             patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].isCompleted.toggle()
             let isCompleted = patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].isCompleted
             patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].completedAt = isCompleted ? Date() : nil
+            return true
+        }
+    }
+
+    func updateSubthought(_ subthoughtID: Subthought.ID, in thought: Thought.ID, newText: String) {
+        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let selectedPatientID else { return }
+
+        updatePatients { patients in
+            guard let patientIndex = patients.firstIndex(where: { $0.id == selectedPatientID }),
+                  let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == thought }),
+                  let subIndex = patients[patientIndex].thoughts[thoughtIndex].subthoughts.firstIndex(where: { $0.id == subthoughtID }) else { return false }
+            patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].text = trimmed
             return true
         }
     }

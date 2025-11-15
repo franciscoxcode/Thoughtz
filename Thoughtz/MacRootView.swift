@@ -19,9 +19,17 @@ struct MacRootView: View {
     @State private var draggingThought: Thought?
     @State private var draggingSubthought: Subthought?
     @State private var draggingSubthoughtParentID: Thought.ID?
+    @State private var editingThoughtID: Thought.ID?
+    @State private var editingThoughtText = ""
+    @State private var editingSubthoughtID: Subthought.ID?
+    @State private var editingSubthoughtParentID: Thought.ID?
+    @State private var editingSubthoughtText = ""
+    @State private var keyMonitor: Any?
     @FocusState private var mainComposerIsFocused: Bool
     @FocusState private var subComposerIsFocused: Bool
     @FocusState private var newPatientNameIsFocused: Bool
+    @FocusState private var editingThoughtFocus: Thought.ID?
+    @FocusState private var editingSubthoughtFocus: Subthought.ID?
 
     private var selectedPatient: Patient? { viewModel.selectedPatient }
     private var selectedThought: Thought? { viewModel.selectedThought }
@@ -53,13 +61,19 @@ struct MacRootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: viewModel.isPresentingNewPatient)
-        .onAppear(perform: focusMainComposer)
+        .onAppear {
+            focusMainComposer()
+            installKeyMonitor()
+        }
+        .onDisappear(perform: removeKeyMonitor)
         .onChange(of: viewModel.selectedThoughtID) { _, newValue in
             if newValue == nil {
                 subComposerIsFocused = false
+                cancelSubthoughtEditing()
             }
         }
         .onChange(of: viewModel.selectedPatientID) { _, _ in
+            resetEditingState()
             focusMainComposer()
         }
     }
@@ -276,14 +290,77 @@ struct MacRootView: View {
 
     @ViewBuilder
     private func mainRow(for thought: Thought) -> some View {
-        let row = ThoughtRow(
-            thought: thought,
-            isSelected: thought.id == viewModel.selectedThoughtID,
-            selectThought: { selectThought(thought) },
-            toggleCompletion: { toggleCompletion(thought) },
-            deleteThought: { deleteThought(thought) },
-            supportsReorder: !thought.isCompleted
+        let isEditing = editingThoughtID == thought.id
+        let row = VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Button(action: { toggleCompletion(thought) }) {
+                    Image(systemName: thought.isCompleted ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(ThoughtKind.trigger.tintColor)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(thought.isCompleted ? "Mark as not done" : "Mark as done")
+
+                if isEditing {
+                    TextField(
+                        "Edit thought",
+                        text: Binding(
+                            get: { editingThoughtText },
+                            set: { editingThoughtText = $0 }
+                        )
+                    )
+                    .textFieldStyle(.plain)
+                    .submitLabel(.done)
+                    .focused($editingThoughtFocus, equals: thought.id)
+                    .onSubmit(commitThoughtEditing)
+                    .onAppear {
+                        editingThoughtFocus = thought.id
+                    }
+                } else {
+                    Text(thought.text)
+                        .font(.body)
+                        .strikethrough(thought.isCompleted)
+                        .foregroundStyle(thought.isCompleted ? .secondary : .primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.secondary)
+                    .opacity(thought.isCompleted ? 0 : 1)
+                    .accessibilityHidden(true)
+            }
+
+            HStack(spacing: 24) {
+                Button(action: { beginEditingThought(thought) }) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+
+                Button(role: .destructive, action: { deleteThought(thought) }) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+            }
+            .foregroundStyle(.secondary)
+            .buttonStyle(.plain)
+            .padding(.leading, 36)
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(thought.id == viewModel.selectedThoughtID ? Color.accentColor.opacity(0.12) : Color.clear)
         )
+        .overlay(alignment: .leading) {
+            if thought.id == viewModel.selectedThoughtID {
+                Rectangle()
+                    .fill(Color.accentColor)
+                    .frame(width: 3)
+                    .cornerRadius(1.5)
+                    .padding(.vertical, 4)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { selectThought(thought) }
 
         if thought.isCompleted {
             row
@@ -419,12 +496,65 @@ struct MacRootView: View {
         in thought: Thought
     ) -> some View {
         let allowsReorder = subthought.kind != .insight && !subthought.isCompleted
-        let row = SubthoughtRow(
-            subthought: subthought,
-            toggleCompletion: { toggleSubthought(subthought, in: thought) },
-            deleteSubthought: { deleteSubthought(subthought, in: thought) },
-            supportsReorder: allowsReorder
-        )
+        let isEditing = editingSubthoughtID == subthought.id && editingSubthoughtParentID == thought.id
+        let row = VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Button(action: { toggleSubthought(subthought, in: thought) }) {
+                    let showsCompletedState = subthought.kind == .insight || subthought.isCompleted
+                    Image(systemName: showsCompletedState ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(subthought.kind.tintColor)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(subthought.isCompleted ? "Mark as not done" : "Mark as done")
+
+                if isEditing {
+                    TextField(
+                        "Edit subthought",
+                        text: Binding(
+                            get: { editingSubthoughtText },
+                            set: { editingSubthoughtText = $0 }
+                        )
+                    )
+                    .textFieldStyle(.plain)
+                    .submitLabel(.done)
+                    .focused($editingSubthoughtFocus, equals: subthought.id)
+                    .onSubmit(commitSubthoughtEditing)
+                    .onAppear {
+                        editingSubthoughtFocus = subthought.id
+                    }
+                } else {
+                    let isInsight = subthought.kind == .insight
+                    let shouldStrikethrough = subthought.isCompleted && !isInsight
+                    Text(subthought.text)
+                        .font(.body)
+                        .strikethrough(shouldStrikethrough)
+                        .foregroundStyle(subthought.isCompleted ? .secondary : .primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.secondary)
+                    .opacity(allowsReorder ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+
+            HStack(spacing: 24) {
+                Button(action: { beginEditingSubthought(subthought, in: thought) }) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+
+                Button(role: .destructive, action: { deleteSubthought(subthought, in: thought) }) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+            }
+            .foregroundStyle(.secondary)
+            .buttonStyle(.plain)
+            .padding(.leading, 32)
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
 
         if allowsReorder {
             row
@@ -461,6 +591,12 @@ struct MacRootView: View {
             subComposerIsFocused = false
             focusMainComposer()
         }
+        if editingThoughtID == thought.id {
+            cancelThoughtEditing()
+        }
+        if editingSubthoughtParentID == thought.id {
+            cancelSubthoughtEditing()
+        }
     }
 
     private func presentNewPatient() {
@@ -485,6 +621,7 @@ struct MacRootView: View {
     }
 
     private func selectPatient(_ patient: Patient) {
+        resetEditingState()
         viewModel.selectPatient(patient)
         subComposerIsFocused = false
         focusMainComposer()
@@ -494,14 +631,17 @@ struct MacRootView: View {
         viewModel.toggleCompletion(thought)
     }
 
-    private func selectThought(_ thought: Thought) {
+    private func selectThought(_ thought: Thought, focusSubComposer shouldFocusSubcomposer: Bool = true) {
+        resetEditingState()
         let wasSelected = viewModel.selectedThoughtID == thought.id
         viewModel.selectThought(thought)
         if wasSelected {
             subComposerIsFocused = false
             focusMainComposer()
-        } else {
+        } else if shouldFocusSubcomposer {
             focusSubComposer()
+        } else {
+            mainComposerIsFocused = true
         }
     }
 
@@ -513,10 +653,63 @@ struct MacRootView: View {
 
     private func deleteSubthought(_ subthought: Subthought, in thought: Thought) {
         viewModel.deleteSubthought(subthought, in: thought)
+        if editingSubthoughtID == subthought.id {
+            cancelSubthoughtEditing()
+        }
     }
 
     private func toggleSubthought(_ subthought: Subthought, in thought: Thought) {
         viewModel.toggleSubthought(subthought, in: thought)
+    }
+
+    private func beginEditingThought(_ thought: Thought) {
+        editingThoughtID = thought.id
+        editingThoughtText = thought.text
+        editingThoughtFocus = thought.id
+    }
+
+    private func commitThoughtEditing() {
+        guard let editingThoughtID else { return }
+        let trimmed = editingThoughtText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        viewModel.updateThought(editingThoughtID, newText: trimmed)
+        cancelThoughtEditing()
+        focusMainComposer()
+    }
+
+    private func cancelThoughtEditing() {
+        editingThoughtID = nil
+        editingThoughtText = ""
+        editingThoughtFocus = nil
+    }
+
+    private func beginEditingSubthought(_ subthought: Subthought, in thought: Thought) {
+        editingSubthoughtID = subthought.id
+        editingSubthoughtParentID = thought.id
+        editingSubthoughtText = subthought.text
+        editingSubthoughtFocus = subthought.id
+    }
+
+    private func commitSubthoughtEditing() {
+        guard let editingSubthoughtID,
+              let parentID = editingSubthoughtParentID else { return }
+        let trimmed = editingSubthoughtText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        viewModel.updateSubthought(editingSubthoughtID, in: parentID, newText: trimmed)
+        cancelSubthoughtEditing()
+        focusSubComposer()
+    }
+
+    private func cancelSubthoughtEditing() {
+        editingSubthoughtID = nil
+        editingSubthoughtParentID = nil
+        editingSubthoughtText = ""
+        editingSubthoughtFocus = nil
+    }
+
+    private func resetEditingState() {
+        cancelThoughtEditing()
+        cancelSubthoughtEditing()
     }
 
     private func focusMainComposer() {
@@ -530,100 +723,51 @@ struct MacRootView: View {
             subComposerIsFocused = true
         }
     }
-}
 
-private struct ThoughtRow: View {
-    let thought: Thought
-    let isSelected: Bool
-    let selectThought: () -> Void
-    let toggleCompletion: () -> Void
-    let deleteThought: () -> Void
-    let supportsReorder: Bool
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Button(action: toggleCompletion) {
-                Image(systemName: thought.isCompleted ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(ThoughtKind.trigger.tintColor)
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+            if handleComposerNavigation(event: event) {
+                return nil
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(thought.isCompleted ? "Mark as not done" : "Mark as done")
-
-            Text(thought.text)
-                .font(.body)
-                .strikethrough(thought.isCompleted)
-                .foregroundStyle(thought.isCompleted ? .secondary : .primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Image(systemName: "line.3.horizontal")
-                .foregroundStyle(.secondary)
-                .opacity(supportsReorder ? 1 : 0)
-                .accessibilityHidden(true)
-
-            Button(role: .destructive, action: deleteThought) {
-                Image(systemName: "trash")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Delete thought")
+            return event
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
-        )
-        .overlay(alignment: .leading) {
-            if isSelected {
-                Rectangle()
-                    .fill(Color.accentColor)
-                    .frame(width: 3)
-                    .cornerRadius(1.5)
-                    .padding(.vertical, 4)
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: selectThought)
     }
-}
 
-private struct SubthoughtRow: View {
-    let subthought: Subthought
-    let toggleCompletion: () -> Void
-    let deleteSubthought: () -> Void
-    let supportsReorder: Bool
-
-    var body: some View {
-        let isInsight = subthought.kind == .insight
-        let showsCompletedState = isInsight || subthought.isCompleted
-        let shouldStrikethrough = subthought.isCompleted && !isInsight
-
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Button(action: toggleCompletion) {
-                Image(systemName: showsCompletedState ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(subthought.kind.tintColor)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(subthought.isCompleted ? "Mark as not done" : "Mark as done")
-
-            Text(subthought.text)
-                .font(.body)
-                .strikethrough(shouldStrikethrough)
-                .foregroundStyle(subthought.isCompleted ? .secondary : .primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Image(systemName: "line.3.horizontal")
-                .foregroundStyle(.secondary)
-                .opacity(supportsReorder ? 1 : 0)
-                .accessibilityHidden(true)
-
-            Button(role: .destructive, action: deleteSubthought) {
-                Image(systemName: "trash")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Delete subthought")
+    private func removeKeyMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 8)
+    }
+
+    private func handleComposerNavigation(event: NSEvent) -> Bool {
+        guard mainComposerIsFocused else { return false }
+        switch event.keyCode {
+        case 125: // down arrow
+            moveThoughtSelection(delta: 1)
+            return true
+        case 126: // up arrow
+            moveThoughtSelection(delta: -1)
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func moveThoughtSelection(delta: Int) {
+        let timeline = viewModel.sortedTimeline
+        guard !timeline.isEmpty else { return }
+
+        if let selectedID = viewModel.selectedThoughtID,
+           let currentIndex = timeline.firstIndex(where: { $0.id == selectedID }) {
+            let newIndex = max(0, min(timeline.count - 1, currentIndex + delta))
+            guard newIndex != currentIndex else { return }
+            selectThought(timeline[newIndex], focusSubComposer: false)
+        } else {
+            let index = delta >= 0 ? 0 : timeline.count - 1
+            selectThought(timeline[index], focusSubComposer: false)
+        }
     }
 }
 

@@ -3,7 +3,7 @@ import SwiftUI
 
 struct Thought: Identifiable, Equatable {
     let id: UUID
-    let text: String
+    var text: String
     let createdAt: Date
     var isCompleted: Bool
     var completedAt: Date?
@@ -28,7 +28,7 @@ struct Thought: Identifiable, Equatable {
 
 struct Subthought: Identifiable, Equatable {
     let id: UUID
-    let text: String
+    var text: String
     let createdAt: Date
     var isCompleted: Bool
     var completedAt: Date?
