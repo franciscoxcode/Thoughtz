@@ -11,7 +11,11 @@ import SwiftUI
 struct ThoughtzApp: App {
     var body: some Scene {
         WindowGroup {
-            ContentView()
+#if os(macOS)
+            MacRootView()
+#else
+            PhoneRootView()
+#endif
         }
     }
 }
