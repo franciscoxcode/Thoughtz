@@ -24,6 +24,7 @@ struct MacRootView: View {
     @FocusState private var newPatientNameIsFocused: Bool
     @FocusState private var editingThoughtFocus: Thought.ID?
     @FocusState private var editingSubthoughtFocus: Subthought.ID?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var selectedPatient: Patient? { viewModel.selectedPatient }
     private var selectedThought: Thought? { viewModel.selectedThought }
@@ -70,6 +71,25 @@ struct MacRootView: View {
             resetEditingState()
             focusMainComposer()
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                viewModel.refreshFromCloud()
+            }
+        }
+        .alert("iCloud", isPresented: syncErrorBinding) {
+            Button("OK", role: .cancel) {
+                viewModel.syncErrorMessage = nil
+            }
+        } message: {
+            Text(viewModel.syncErrorMessage ?? "")
+        }
+    }
+
+    private var syncErrorBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.syncErrorMessage != nil },
+            set: { if !$0 { viewModel.syncErrorMessage = nil } }
+        )
     }
 
     private var patientColumn: some View {

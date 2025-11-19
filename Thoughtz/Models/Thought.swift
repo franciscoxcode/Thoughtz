@@ -8,6 +8,7 @@ struct Thought: Identifiable, Equatable {
     var isCompleted: Bool
     var completedAt: Date?
     var subthoughts: [Subthought]
+    var sortIndex: Double
 
     init(
         id: UUID = UUID(),
@@ -15,7 +16,8 @@ struct Thought: Identifiable, Equatable {
         createdAt: Date = Date(),
         isCompleted: Bool = false,
         completedAt: Date? = nil,
-        subthoughts: [Subthought] = []
+        subthoughts: [Subthought] = [],
+        sortIndex: Double = Date().timeIntervalSinceReferenceDate
     ) {
         self.id = id
         self.text = text
@@ -23,6 +25,7 @@ struct Thought: Identifiable, Equatable {
         self.isCompleted = isCompleted
         self.completedAt = completedAt
         self.subthoughts = subthoughts
+        self.sortIndex = sortIndex
     }
 }
 
@@ -33,6 +36,7 @@ struct Subthought: Identifiable, Equatable {
     var isCompleted: Bool
     var completedAt: Date?
     var kind: ThoughtKind
+    var sortIndex: Double
 
     init(
         id: UUID = UUID(),
@@ -40,7 +44,8 @@ struct Subthought: Identifiable, Equatable {
         createdAt: Date = Date(),
         isCompleted: Bool = false,
         completedAt: Date? = nil,
-        kind: ThoughtKind = .trigger
+        kind: ThoughtKind = .trigger,
+        sortIndex: Double = Date().timeIntervalSinceReferenceDate
     ) {
         self.id = id
         self.text = text
@@ -48,10 +53,11 @@ struct Subthought: Identifiable, Equatable {
         self.isCompleted = isCompleted
         self.completedAt = completedAt
         self.kind = kind
+        self.sortIndex = sortIndex
     }
 }
 
-enum ThoughtKind: CaseIterable, Equatable {
+enum ThoughtKind: String, CaseIterable, Equatable {
     case trigger
     case insight
     case prompt

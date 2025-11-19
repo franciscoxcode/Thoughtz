@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import SwiftUI
 
+@MainActor
 final class ThoughtzViewModel: ObservableObject {
     @Published var draft: String = ""
     @Published var subthoughtDraft: String = ""
@@ -12,6 +13,8 @@ final class ThoughtzViewModel: ObservableObject {
     @Published var isPresentingNewPatient = false
     @Published var newPatientName: String = ""
     @Published var newPatientEmoji: String = "🙂"
+    @Published private(set) var isLoading = false
+    @Published var syncErrorMessage: String?
 
     let characterLimit = 140
     let emojiSuggestions: [String] = [
@@ -20,10 +23,20 @@ final class ThoughtzViewModel: ObservableObject {
     ]
 
     private var previousSubthoughtDraft: String = ""
+    private let repository: CloudKitRepository
+    private var loadTask: Task<Void, Never>?
 
-    init(patients: [Patient] = Patient.samples) {
+    init(patients: [Patient] = [], repository: CloudKitRepository = CloudKitRepository()) {
         self.patients = patients
         self.selectedPatientID = patients.first?.id
+        self.repository = repository
+        loadTask = Task { [weak self] in
+            await self?.loadFromCloud()
+        }
+    }
+
+    deinit {
+        loadTask?.cancel()
     }
 
     var isAtCharacterLimit: Bool { draft.count >= characterLimit }
@@ -51,6 +64,56 @@ final class ThoughtzViewModel: ObservableObject {
               let selectedPatientIndex,
               selectedPatientIndex < patients.count else { return nil }
         return patients[selectedPatientIndex].thoughts.first { $0.id == selectedThoughtID }
+    }
+
+    func refreshFromCloud() {
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            await self?.loadFromCloud()
+        }
+    }
+
+    private func loadFromCloud() async {
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let fetched = try await repository.fetchAllData()
+            patients = fetched
+
+            if !fetched.contains(where: { $0.id == selectedPatientID }) {
+                selectedPatientID = fetched.first?.id
+                selectedThoughtID = nil
+            }
+
+            if let currentPatientID = selectedPatientID,
+               let currentPatient = fetched.first(where: { $0.id == currentPatientID }),
+               let currentThoughtID = selectedThoughtID,
+               !currentPatient.thoughts.contains(where: { $0.id == currentThoughtID }) {
+                selectedThoughtID = nil
+                subthoughtDraft = ""
+            }
+
+            syncErrorMessage = nil
+        } catch {
+            syncErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func sync(_ operation: @escaping () async throws -> Void) {
+        Task {
+            do {
+                try await operation()
+                await MainActor.run {
+                    syncErrorMessage = nil
+                }
+            } catch {
+                await MainActor.run {
+                    syncErrorMessage = error.localizedDescription
+                }
+                print("CloudKit sync error: \(error)")
+            }
+        }
     }
 
     var sortedTimeline: [Thought] {
@@ -97,7 +160,8 @@ final class ThoughtzViewModel: ObservableObject {
         let emoji = newPatientEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
         let sanitizedEmoji = emoji.isEmpty ? "🙂" : emoji
 
-        let patient = Patient(name: trimmedName, emoji: sanitizedEmoji)
+        let nextSortIndex = (patients.first?.sortIndex ?? 0) + 1
+        let patient = Patient(name: trimmedName, emoji: sanitizedEmoji, sortIndex: nextSortIndex)
         patients.insert(patient, at: 0)
         selectedPatientID = patient.id
         selectedThoughtID = nil
@@ -106,6 +170,11 @@ final class ThoughtzViewModel: ObservableObject {
         newPatientName = ""
         newPatientEmoji = "🙂"
         isPresentingNewPatient = false
+
+        let repository = self.repository
+        sync {
+            try await repository.upsertPatient(patient)
+        }
         return true
     }
 
@@ -122,15 +191,25 @@ final class ThoughtzViewModel: ObservableObject {
         guard let selectedPatientID else { return false }
 
         var didPost = false
+        var newThought: Thought?
         updatePatients { patients in
             guard let patientIndex = patients.firstIndex(where: { $0.id == selectedPatientID }) else { return false }
-            patients[patientIndex].thoughts.insert(Thought(text: trimmed), at: 0)
+            let nextSortIndex = (patients[patientIndex].thoughts.first?.sortIndex ?? 0) + 1
+            let thought = Thought(text: trimmed, sortIndex: nextSortIndex)
+            patients[patientIndex].thoughts.insert(thought, at: 0)
+            newThought = thought
             didPost = true
             return true
         }
 
         if didPost {
             draft = ""
+            if let thought = newThought {
+                let repository = self.repository
+                sync {
+                    try await repository.upsertThought(thought, patientID: selectedPatientID)
+                }
+            }
         }
         return didPost
     }
@@ -149,18 +228,34 @@ final class ThoughtzViewModel: ObservableObject {
             selectedThoughtID = nil
             subthoughtDraft = ""
         }
+
+        if removed {
+            let repository = self.repository
+            sync {
+                try await repository.deleteThought(id: thought.id)
+            }
+        }
     }
 
     func toggleCompletion(_ thought: Thought) {
         guard let selectedPatientID else { return }
 
+        var updatedThought: Thought?
         updatePatients { patients in
             guard let patientIndex = patients.firstIndex(where: { $0.id == selectedPatientID }),
                   let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == thought.id }) else { return false }
             patients[patientIndex].thoughts[thoughtIndex].isCompleted.toggle()
             let isCompleted = patients[patientIndex].thoughts[thoughtIndex].isCompleted
             patients[patientIndex].thoughts[thoughtIndex].completedAt = isCompleted ? Date() : nil
+            updatedThought = patients[patientIndex].thoughts[thoughtIndex]
             return true
+        }
+
+        if let updatedThought {
+            let repository = self.repository
+            sync {
+                try await repository.upsertThought(updatedThought, patientID: selectedPatientID)
+            }
         }
     }
 
@@ -178,11 +273,20 @@ final class ThoughtzViewModel: ObservableObject {
         guard !trimmed.isEmpty else { return }
         guard let selectedPatientID else { return }
 
+        var updatedThought: Thought?
         updatePatients { patients in
             guard let patientIndex = patients.firstIndex(where: { $0.id == selectedPatientID }),
                   let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == thoughtID }) else { return false }
             patients[patientIndex].thoughts[thoughtIndex].text = trimmed
+            updatedThought = patients[patientIndex].thoughts[thoughtIndex]
             return true
+        }
+
+        if let updatedThought {
+            let repository = self.repository
+            sync {
+                try await repository.upsertThought(updatedThought, patientID: selectedPatientID)
+            }
         }
     }
 
@@ -194,19 +298,26 @@ final class ThoughtzViewModel: ObservableObject {
         guard !trimmed.isEmpty else { return false }
 
         var didPost = false
+        var newSubthought: Subthought?
         updatePatients { patients in
             guard let patientIndex = patients.firstIndex(where: { $0.id == selectedPatientID }),
                   let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == selectedThoughtID }) else { return false }
-            patients[patientIndex].thoughts[thoughtIndex].subthoughts.insert(
-                Subthought(text: trimmed, kind: subthoughtComposerKind),
-                at: 0
-            )
+            let nextSortIndex = (patients[patientIndex].thoughts[thoughtIndex].subthoughts.first?.sortIndex ?? 0) + 1
+            let subthought = Subthought(text: trimmed, kind: subthoughtComposerKind, sortIndex: nextSortIndex)
+            patients[patientIndex].thoughts[thoughtIndex].subthoughts.insert(subthought, at: 0)
+            newSubthought = subthought
             didPost = true
             return true
         }
 
         if didPost {
             subthoughtDraft = ""
+            if let subthought = newSubthought {
+                let repository = self.repository
+                sync {
+                    try await repository.upsertSubthought(subthought, thoughtID: selectedThoughtID)
+                }
+            }
         }
         return didPost
     }
@@ -214,17 +325,25 @@ final class ThoughtzViewModel: ObservableObject {
     func deleteSubthought(_ subthought: Subthought, in thought: Thought) {
         guard let selectedPatientID else { return }
 
-        updatePatients { patients in
+        let removed = updatePatients { patients in
             guard let patientIndex = patients.firstIndex(where: { $0.id == selectedPatientID }),
                   let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == thought.id }) else { return false }
             patients[patientIndex].thoughts[thoughtIndex].subthoughts.removeAll { $0.id == subthought.id }
             return true
+        }
+
+        if removed {
+            let repository = self.repository
+            sync {
+                try await repository.deleteSubthought(id: subthought.id)
+            }
         }
     }
 
     func toggleSubthought(_ subthought: Subthought, in thought: Thought) {
         guard let selectedPatientID else { return }
 
+        var updatedSubthought: Subthought?
         updatePatients { patients in
             guard let patientIndex = patients.firstIndex(where: { $0.id == selectedPatientID }),
                   let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == thought.id }),
@@ -232,7 +351,15 @@ final class ThoughtzViewModel: ObservableObject {
             patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].isCompleted.toggle()
             let isCompleted = patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].isCompleted
             patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].completedAt = isCompleted ? Date() : nil
+            updatedSubthought = patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex]
             return true
+        }
+
+        if let updatedSubthought {
+            let repository = self.repository
+            sync {
+                try await repository.upsertSubthought(updatedSubthought, thoughtID: thought.id)
+            }
         }
     }
 
@@ -241,12 +368,21 @@ final class ThoughtzViewModel: ObservableObject {
         guard !trimmed.isEmpty else { return }
         guard let selectedPatientID else { return }
 
+        var updatedSubthought: Subthought?
         updatePatients { patients in
             guard let patientIndex = patients.firstIndex(where: { $0.id == selectedPatientID }),
                   let thoughtIndex = patients[patientIndex].thoughts.firstIndex(where: { $0.id == thought }),
                   let subIndex = patients[patientIndex].thoughts[thoughtIndex].subthoughts.firstIndex(where: { $0.id == subthoughtID }) else { return false }
             patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex].text = trimmed
+            updatedSubthought = patients[patientIndex].thoughts[thoughtIndex].subthoughts[subIndex]
             return true
+        }
+
+        if let updatedSubthought {
+            let repository = self.repository
+            sync {
+                try await repository.upsertSubthought(updatedSubthought, thoughtID: thought)
+            }
         }
     }
 
@@ -280,8 +416,10 @@ final class ThoughtzViewModel: ObservableObject {
     }
 
     func reorderThoughts(draggingThought: Thought, targetThought: Thought?) {
-        guard let selectedPatientIndex else { return }
+        guard let selectedPatientIndex,
+              let selectedPatientID else { return }
 
+        var reorderedThoughts: [Thought]?
         updatePatients { patients in
             var timeline = patients[selectedPatientIndex].thoughts
             guard let fromIndex = timeline.firstIndex(where: { $0.id == draggingThought.id }) else { return false }
@@ -301,14 +439,27 @@ final class ThoughtzViewModel: ObservableObject {
             guard destinationIndex != fromIndex && destinationIndex != fromIndex + 1 else { return false }
 
             timeline.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: destinationIndex)
+            let total = timeline.count
+            for index in timeline.indices {
+                timeline[index].sortIndex = Double(total - index)
+            }
             patients[selectedPatientIndex].thoughts = timeline
+            reorderedThoughts = timeline
             return true
+        }
+
+        if let reorderedThoughts {
+            let repository = self.repository
+            sync {
+                try await repository.upsertThoughts(reorderedThoughts, patientID: selectedPatientID)
+            }
         }
     }
 
     func reorderSubthoughts(draggingSubthought: Subthought, targetSubthought: Subthought?, parentThoughtID: Thought.ID) {
         guard let selectedPatientIndex else { return }
 
+        var updatedSubthoughts: [Subthought]?
         updatePatients { patients in
             var timeline = patients[selectedPatientIndex].thoughts
             guard let parentIndex = timeline.firstIndex(where: { $0.id == parentThoughtID }) else { return false }
@@ -332,9 +483,21 @@ final class ThoughtzViewModel: ObservableObject {
             guard destinationIndex != fromIndex && destinationIndex != fromIndex + 1 else { return false }
 
             subthoughts.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: destinationIndex)
+            let total = subthoughts.count
+            for index in subthoughts.indices {
+                subthoughts[index].sortIndex = Double(total - index)
+            }
             timeline[parentIndex].subthoughts = subthoughts
             patients[selectedPatientIndex].thoughts = timeline
+            updatedSubthoughts = subthoughts
             return true
+        }
+
+        if let updatedSubthoughts {
+            let repository = self.repository
+            sync {
+                try await repository.upsertSubthoughts(updatedSubthoughts, thoughtID: parentThoughtID)
+            }
         }
     }
 

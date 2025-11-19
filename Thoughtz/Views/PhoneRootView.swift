@@ -6,6 +6,7 @@ struct PhoneRootView: View {
     @StateObject private var viewModel = ThoughtzViewModel()
     @State private var showingNewPatient = false
     @State private var path = NavigationPath()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -29,6 +30,25 @@ struct PhoneRootView: View {
                     .presentationDetents([.medium, .large])
             }
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                viewModel.refreshFromCloud()
+            }
+        }
+        .alert("iCloud", isPresented: syncErrorBinding) {
+            Button("OK", role: .cancel) {
+                viewModel.syncErrorMessage = nil
+            }
+        } message: {
+            Text(viewModel.syncErrorMessage ?? "")
+        }
+    }
+
+    private var syncErrorBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.syncErrorMessage != nil },
+            set: { if !$0 { viewModel.syncErrorMessage = nil } }
+        )
     }
 
     private func presentNewPatientSheet() {
