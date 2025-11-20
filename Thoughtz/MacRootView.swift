@@ -707,8 +707,9 @@ struct MacRootView: View {
     }
 
     private func postThought() {
-        if viewModel.postThought() {
-            focusMainComposer()
+        if viewModel.postThought() != nil {
+            mainComposerIsFocused = false
+            focusSubComposer()
         }
     }
 

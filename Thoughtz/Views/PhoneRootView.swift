@@ -177,8 +177,8 @@ private struct PhoneThoughtsView: View {
     }
 
     private func postThought() {
-        if viewModel.postThought() {
-            focusComposer()
+        if let thought = viewModel.postThought() {
+            openSubthoughts(thought)
         }
     }
 

@@ -232,10 +232,10 @@ final class ThoughtzViewModel: ObservableObject {
     }
 
     @discardableResult
-    func postThought() -> Bool {
+    func postThought() -> Thought? {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        guard let selectedPatientID else { return false }
+        guard !trimmed.isEmpty else { return nil }
+        guard let selectedPatientID else { return nil }
 
         var didPost = false
         var newThought: Thought?
@@ -252,13 +252,15 @@ final class ThoughtzViewModel: ObservableObject {
         if didPost {
             draft = ""
             if let thought = newThought {
+                selectedThoughtID = thought.id
+                subthoughtDraft = ""
                 let repository = self.repository
                 sync {
                     try await repository.upsertThought(thought, patientID: selectedPatientID)
                 }
             }
         }
-        return didPost
+        return newThought
     }
 
     func deleteThought(_ thought: Thought) {
