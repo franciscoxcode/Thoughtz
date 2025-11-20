@@ -18,9 +18,9 @@ final class ThoughtzViewModel: ObservableObject {
 
     let characterLimit = 140
     let emojiSuggestions: [String] = [
-        "🙂", "😀", "🫶", "🤍", "🔥", "🌿", "🌸", "🌼", "🌙", "🌊", "🌤", "🌵",
-        "✨", "⚡️", "🎯", "🎧", "🎸", "📚", "🧠", "💡", "🎨", "🧘", "🥑", "☕️"
-    ]
+           "👽", "🦖", "🍌", "🧢", "👾", "🛸", "🐱", "👑", "🕶️", "🦊", "🐮", "🐦‍⬛",
+           "🪿", "🦉", "🦄", "🐝", "🦩", "🍕", "🍟", "🍿", "🍫", "🍼", "⚽️", "☕️"
+       ]
 
     private var previousSubthoughtDraft: String = ""
     private let repository: CloudKitRepository
@@ -182,6 +182,53 @@ final class ThoughtzViewModel: ObservableObject {
         selectedPatientID = patient.id
         selectedThoughtID = nil
         subthoughtDraft = ""
+    }
+
+    func updatePatient(_ patientID: Patient.ID, name: String, emoji: String) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return }
+
+        let sanitizedEmoji = emoji
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalEmoji = sanitizedEmoji.isEmpty ? "🙂" : sanitizedEmoji
+
+        var updatedPatient: Patient?
+        let didUpdate = updatePatients { patients in
+            guard let index = patients.firstIndex(where: { $0.id == patientID }) else { return false }
+            patients[index].name = trimmedName
+            patients[index].emoji = finalEmoji
+            updatedPatient = patients[index]
+            return true
+        }
+
+        if didUpdate, let updatedPatient {
+            let repository = self.repository
+            sync {
+                try await repository.upsertPatient(updatedPatient)
+            }
+        }
+    }
+
+    func deletePatient(_ patientID: Patient.ID) {
+        let removed = updatePatients { patients in
+            guard let index = patients.firstIndex(where: { $0.id == patientID }) else { return false }
+            patients.remove(at: index)
+            return true
+        }
+
+        guard removed else { return }
+
+        if selectedPatientID == patientID {
+            selectedPatientID = patients.first?.id
+            selectedThoughtID = nil
+            subthoughtDraft = ""
+            draft = ""
+        }
+
+        let repository = self.repository
+        sync {
+            try await repository.deletePatient(id: patientID)
+        }
     }
 
     @discardableResult

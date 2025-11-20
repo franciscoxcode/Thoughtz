@@ -18,16 +18,23 @@ struct MacRootView: View {
     @State private var editingSubthoughtID: Subthought.ID?
     @State private var editingSubthoughtParentID: Thought.ID?
     @State private var editingSubthoughtText = ""
+    @State private var editingPatientID: Patient.ID?
+    @State private var editingPatientName = ""
+    @State private var editingPatientEmoji = "🙂"
     @State private var keyMonitor: Any?
     @FocusState private var mainComposerIsFocused: Bool
     @FocusState private var subComposerIsFocused: Bool
     @FocusState private var newPatientNameIsFocused: Bool
+    @FocusState private var editingPatientNameIsFocused: Bool
     @FocusState private var editingThoughtFocus: Thought.ID?
     @FocusState private var editingSubthoughtFocus: Subthought.ID?
     @Environment(\.scenePhase) private var scenePhase
 
     private var selectedPatient: Patient? { viewModel.selectedPatient }
     private var selectedThought: Thought? { viewModel.selectedThought }
+    private var canSaveEditedPatient: Bool {
+        !editingPatientName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         ZStack {
@@ -46,16 +53,23 @@ struct MacRootView: View {
             .padding(.vertical)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-            if viewModel.isPresentingNewPatient {
+            if viewModel.isPresentingNewPatient || editingPatientID != nil {
                 Color.black.opacity(0.25)
                     .ignoresSafeArea()
-                    .onTapGesture(perform: dismissNewPatient)
+                    .onTapGesture(perform: dismissActiveOverlay)
 
-                addPatientOverlay
-                    .transition(.scale.combined(with: .opacity))
+                Group {
+                    if viewModel.isPresentingNewPatient {
+                        addPatientOverlay
+                    } else if editingPatientID != nil {
+                        editPatientOverlay
+                    }
+                }
+                .transition(.scale.combined(with: .opacity))
             }
         }
         .animation(.easeInOut(duration: 0.2), value: viewModel.isPresentingNewPatient)
+        .animation(.easeInOut(duration: 0.2), value: editingPatientID)
         .onAppear {
             focusMainComposer()
             installKeyMonitor()
@@ -102,7 +116,8 @@ struct MacRootView: View {
                         PatientStoryButton(
                             patient: patient,
                             isSelected: patient.id == viewModel.selectedPatientID,
-                            action: { selectPatient(patient) }
+                            action: { selectPatient(patient) },
+                            onSecondaryClick: { presentEditPatient(patient) }
                         )
                     }
                 }
@@ -205,6 +220,105 @@ struct MacRootView: View {
         }
         .onDisappear {
             newPatientNameIsFocused = false
+        }
+    }
+
+    private var editPatientOverlay: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Edit Person")
+                .font(.headline)
+
+            HStack(spacing: 12) {
+                EmojiAvatar(
+                    emoji: editingPatientEmoji,
+                    size: 48,
+                    strokeColor: Color.secondary.opacity(0.4),
+                    strokeWidth: 1
+                )
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ZStack(alignment: .leading) {
+                        if editingPatientName.isEmpty {
+                            Text("Name")
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .allowsHitTesting(false)
+                        }
+                        TextField("", text: $editingPatientName)
+                            .textFieldStyle(.plain)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .foregroundStyle(.primary)
+                            .tint(.accentColor)
+                            .focused($editingPatientNameIsFocused)
+                            .accessibilityLabel("Name")
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(composerFieldBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                    )
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Emoji quick pick")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(viewModel.emojiSuggestions, id: \.self) { emoji in
+                            Button(action: {
+                                editingPatientEmoji = emoji
+                            }) {
+                                Text(emoji)
+                                    .font(.title3)
+                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 10)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .fill(emoji == editingPatientEmoji ? Color.accentColor.opacity(0.2) : Color.clear)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 12) {
+                Button("Cancel", role: .cancel, action: dismissEditPatient)
+                    .buttonStyle(.bordered)
+
+                Spacer()
+
+                Button("Delete", role: .destructive, action: deleteEditedPatient)
+                    .buttonStyle(.bordered)
+
+                Button("Save", action: saveEditedPatient)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSaveEditedPatient)
+            }
+        }
+        .padding(20)
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(sheetBackground)
+                .shadow(radius: 20)
+        )
+        .frame(maxWidth: 320)
+        .onAppear {
+            DispatchQueue.main.async {
+                editingPatientNameIsFocused = true
+            }
+        }
+        .onDisappear {
+            editingPatientNameIsFocused = false
         }
     }
 
@@ -613,7 +727,16 @@ struct MacRootView: View {
         }
     }
 
+    private func dismissActiveOverlay() {
+        if viewModel.isPresentingNewPatient {
+            dismissNewPatient()
+        } else {
+            dismissEditPatient()
+        }
+    }
+
     private func presentNewPatient() {
+        dismissEditPatient()
         viewModel.startNewPatient()
         mainComposerIsFocused = false
         subComposerIsFocused = false
@@ -670,6 +793,44 @@ struct MacRootView: View {
         if editingSubthoughtID == subthought.id {
             cancelSubthoughtEditing()
         }
+    }
+
+    private func presentEditPatient(_ patient: Patient) {
+        if viewModel.isPresentingNewPatient {
+            dismissNewPatient()
+        }
+        editingPatientID = patient.id
+        editingPatientName = patient.name
+        let trimmedEmoji = patient.emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        editingPatientEmoji = trimmedEmoji.isEmpty ? "🙂" : trimmedEmoji
+        mainComposerIsFocused = false
+        subComposerIsFocused = false
+        DispatchQueue.main.async {
+            editingPatientNameIsFocused = true
+        }
+    }
+
+    private func dismissEditPatient() {
+        editingPatientID = nil
+        editingPatientName = ""
+        editingPatientEmoji = "🙂"
+        editingPatientNameIsFocused = false
+    }
+
+    private func saveEditedPatient() {
+        guard let editingPatientID else { return }
+        let trimmed = editingPatientName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        viewModel.updatePatient(editingPatientID, name: trimmed, emoji: editingPatientEmoji)
+        dismissEditPatient()
+        focusMainComposer()
+    }
+
+    private func deleteEditedPatient() {
+        guard let editingPatientID else { return }
+        viewModel.deletePatient(editingPatientID)
+        dismissEditPatient()
+        focusMainComposer()
     }
 
     private func toggleSubthought(_ subthought: Subthought, in thought: Thought) {
@@ -819,19 +980,32 @@ private struct PatientStoryButton: View {
     let patient: Patient
     let isSelected: Bool
     let action: () -> Void
+    let onSecondaryClick: (() -> Void)?
+
+    init(
+        patient: Patient,
+        isSelected: Bool,
+        action: @escaping () -> Void,
+        onSecondaryClick: (() -> Void)? = nil
+    ) {
+        self.patient = patient
+        self.isSelected = isSelected
+        self.action = action
+        self.onSecondaryClick = onSecondaryClick
+    }
 
     var body: some View {
         Button(action: action) {
-                VStack(spacing: 8) {
-                    EmojiAvatar(
-                        emoji: patient.emoji,
-                        size: 42,
-                        strokeColor: isSelected ? Color.accentColor : Color.secondary.opacity(0.4),
-                        strokeWidth: isSelected ? 2.5 : 1.2
-                    )
-                    Text(patient.name)
-                        .font(.caption)
-                        .fontWeight(isSelected ? .semibold : .regular)
+            VStack(spacing: 8) {
+                EmojiAvatar(
+                    emoji: patient.emoji,
+                    size: 42,
+                    strokeColor: isSelected ? Color.accentColor : Color.secondary.opacity(0.4),
+                    strokeWidth: isSelected ? 2.5 : 1.2
+                )
+                Text(patient.name)
+                    .font(.caption)
+                    .fontWeight(isSelected ? .semibold : .regular)
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .lineLimit(1)
             }
@@ -839,6 +1013,11 @@ private struct PatientStoryButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay {
+            if let onSecondaryClick {
+                RightClickCatcher(onRightClick: onSecondaryClick)
+            }
+        }
     }
 }
 
@@ -900,6 +1079,40 @@ private struct EmojiAvatar: View {
                         .accessibilityHidden(true)
                 }
             }
+    }
+}
+
+private struct RightClickCatcher: NSViewRepresentable {
+    let onRightClick: () -> Void
+
+    func makeNSView(context: Context) -> RightClickCatcherView {
+        let view = RightClickCatcherView()
+        view.onRightClick = onRightClick
+        return view
+    }
+
+    func updateNSView(_ nsView: RightClickCatcherView, context: Context) {
+        nsView.onRightClick = onRightClick
+    }
+
+    final class RightClickCatcherView: NSView {
+        var onRightClick: (() -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = window?.currentEvent ?? NSApp.currentEvent else { return nil }
+            let isSecondaryClick = event.type == .rightMouseDown ||
+                event.type == .otherMouseDown ||
+                (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+            return isSecondaryClick ? self : nil
+        }
+
+        override func rightMouseDown(with event: NSEvent) {
+            onRightClick?()
+        }
+
+        override func otherMouseDown(with event: NSEvent) {
+            onRightClick?()
+        }
     }
 }
 
