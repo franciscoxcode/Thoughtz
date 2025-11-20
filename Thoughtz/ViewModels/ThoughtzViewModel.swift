@@ -26,10 +26,10 @@ final class ThoughtzViewModel: ObservableObject {
     private let repository: CloudKitRepository
     private var loadTask: Task<Void, Never>?
 
-    init(patients: [Patient] = [], repository: CloudKitRepository = CloudKitRepository()) {
+    init(patients: [Patient] = [], repository: CloudKitRepository? = nil) {
         self.patients = patients
         self.selectedPatientID = patients.first?.id
-        self.repository = repository
+        self.repository = repository ?? CloudKitRepository()
         loadTask = Task { [weak self] in
             await self?.loadFromCloud()
         }
