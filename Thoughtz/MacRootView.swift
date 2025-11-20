@@ -136,21 +136,18 @@ struct MacRootView: View {
     }
 
     private var arrangePatientsButton: some View {
-        Button(action: presentArrangePatients) {
-            VStack(spacing: 6) {
-                Image(systemName: "arrow.up.arrow.down.circle")
-                    .font(.title2)
-                    .foregroundStyle(.secondary)
-                Text("Arrange")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(width: 70)
+        let isDisabled = viewModel.patients.count < 2
+
+        return Button(action: presentArrangePatients) {
+            Text("Arrange")
+                .font(.caption2)
+            .foregroundStyle(isDisabled ? .secondary : Color.accentColor)
+            .frame(width: 70, alignment: .center)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(viewModel.patients.count < 2)
-        .opacity(viewModel.patients.count < 2 ? 0.35 : 1)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.35 : 1)
     }
 
     private var addPatientOverlay: some View {

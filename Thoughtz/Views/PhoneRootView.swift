@@ -118,7 +118,7 @@ private struct PhoneThoughtsView: View {
                 thoughtsTimeline
             }
             .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.top, 4)
         }
         .navigationTitle("Thoughts")
         .navigationBarTitleDisplayMode(.inline)
@@ -297,7 +297,7 @@ private struct PhoneSubthoughtsView: View {
                 subthoughtSections
             }
             .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.top, 4)
         }
         .navigationTitle("Subthoughts")
         .navigationBarTitleDisplayMode(.inline)
@@ -418,32 +418,47 @@ private struct PatientRibbon: View {
     var presentArrangePatients: () -> Void
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                Button(action: presentNewPatient) {
-                    AddPatientCircle()
-                }
-                .buttonStyle(.plain)
+        let arrangeDisabled = viewModel.patients.count < 2
 
-                Button(action: presentArrangePatients) {
-                    ArrangePatientsControl()
+        return VStack(alignment: .leading, spacing: 0) {
+            Button(action: presentArrangePatients) {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.arrow.down.circle")
+                        .imageScale(.small)
+                    Text("Arrange")
                 }
-                .buttonStyle(.plain)
-                .disabled(viewModel.patients.count < 2)
-                .opacity(viewModel.patients.count < 2 ? 0.35 : 1)
+                .font(.caption)
+                .foregroundStyle(arrangeDisabled ? .secondary : Color.accentColor)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 7)
+                .padding(.bottom, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(arrangeDisabled)
+            .opacity(arrangeDisabled ? 0.35 : 1)
 
-                ForEach(viewModel.patients) { patient in
-                    Button(action: { viewModel.selectPatient(patient) }) {
-                        PatientCircleButton(
-                            patient: patient,
-                            isSelected: patient.id == viewModel.selectedPatientID
-                        )
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    Button(action: presentNewPatient) {
+                        AddPatientCircle()
                     }
                     .buttonStyle(.plain)
+
+                    ForEach(viewModel.patients) { patient in
+                        Button(action: { viewModel.selectPatient(patient) }) {
+                            PatientCircleButton(
+                                patient: patient,
+                                isSelected: patient.id == viewModel.selectedPatientID
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(.horizontal, 4)
+                .padding(.top, 12)
+                .padding(.bottom, 2)
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 4)
         }
     }
 }
@@ -477,8 +492,6 @@ private struct PhoneArrangePatientsSheet: View {
                             }
                         Text(patient.name)
                         Spacer()
-                        Image(systemName: "line.3.horizontal")
-                            .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 4)
                 }
@@ -558,29 +571,6 @@ private struct AddPatientCircle: View {
                     .foregroundStyle(.secondary)
             }
             Text("Nuevo")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(width: 60)
-        }
-    }
-}
-
-private struct ArrangePatientsControl: View {
-    var body: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Color(uiColor: .secondarySystemBackground))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16)
-                            .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
-                    )
-                    .frame(width: 56, height: 56)
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-            }
-            Text("Arrange")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(width: 60)

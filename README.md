@@ -55,3 +55,9 @@ While iterating you can stay in Development. Once satisfied, use "Deploy Schema 
 - Add unit/UI tests once the data model stabilizes.
 
 Enjoy building!
+
+## Work Log
+### 2025-11-20
+- Polished the macOS arrange control by replacing the stacked icon/button with a subtle, centered text link so it feels like a lightweight action in the sidebar.
+- Simplified the iOS arrange sheet row UI by letting SwiftUI show its built-in drag handle instead of rendering a duplicate icon.
+- Reworked the iOS patient ribbon to move the Arrange action outside of the avatar scroll, give it a slim icon+label treatment, and tightened surrounding padding so it lines up with the title and composer.
