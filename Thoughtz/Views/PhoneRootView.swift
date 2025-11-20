@@ -5,6 +5,7 @@ import UIKit
 struct PhoneRootView: View {
     @StateObject private var viewModel = ThoughtzViewModel()
     @State private var showingNewPatient = false
+    @State private var showingArrangePatients = false
     @State private var path = NavigationPath()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -13,6 +14,7 @@ struct PhoneRootView: View {
             PhoneThoughtsView(
                 viewModel: viewModel,
                 presentNewPatient: presentNewPatientSheet,
+                presentArrangePatients: presentArrangePatientsSheet,
                 openSubthoughts: { thought in
                     viewModel.selectedThoughtID = thought.id
                     path.append(thought.id)
@@ -22,12 +24,17 @@ struct PhoneRootView: View {
                 PhoneSubthoughtsView(
                     viewModel: viewModel,
                     thoughtID: thoughtID,
-                    presentNewPatient: presentNewPatientSheet
+                    presentNewPatient: presentNewPatientSheet,
+                    presentArrangePatients: presentArrangePatientsSheet
                 )
             }
             .sheet(isPresented: $showingNewPatient) {
                 PhoneNewPatientSheet(viewModel: viewModel, isPresented: $showingNewPatient)
                     .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showingArrangePatients) {
+                PhoneArrangePatientsSheet(viewModel: viewModel, isPresented: $showingArrangePatients)
+                    .presentationDetents([.fraction(0.5), .large])
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -55,11 +62,17 @@ struct PhoneRootView: View {
         viewModel.startNewPatient()
         showingNewPatient = true
     }
+
+    private func presentArrangePatientsSheet() {
+        guard viewModel.patients.count > 1 else { return }
+        showingArrangePatients = true
+    }
 }
 
 private struct PhoneThoughtsView: View {
     @ObservedObject var viewModel: ThoughtzViewModel
     var presentNewPatient: () -> Void
+    var presentArrangePatients: () -> Void
     var openSubthoughts: (Thought) -> Void
 
     @FocusState private var composerFocused: Bool
@@ -71,7 +84,11 @@ private struct PhoneThoughtsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                PatientRibbon(viewModel: viewModel, presentNewPatient: presentNewPatient)
+                PatientRibbon(
+                    viewModel: viewModel,
+                    presentNewPatient: presentNewPatient,
+                    presentArrangePatients: presentArrangePatients
+                )
 
                 VStack(alignment: .leading, spacing: 8) {
                     TextField("Escribe un thought", text: $viewModel.draft, axis: .vertical)
@@ -227,6 +244,7 @@ private struct PhoneSubthoughtsView: View {
     @ObservedObject var viewModel: ThoughtzViewModel
     let thoughtID: Thought.ID
     var presentNewPatient: () -> Void
+    var presentArrangePatients: () -> Void
 
     @FocusState private var composerFocused: Bool
     @State private var editingSubthoughtID: Subthought.ID?
@@ -245,7 +263,11 @@ private struct PhoneSubthoughtsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                PatientRibbon(viewModel: viewModel, presentNewPatient: presentNewPatient)
+                PatientRibbon(
+                    viewModel: viewModel,
+                    presentNewPatient: presentNewPatient,
+                    presentArrangePatients: presentArrangePatients
+                )
 
                 VStack(alignment: .leading, spacing: 8) {
                     Button(action: cycleComposerKind) {
@@ -393,6 +415,7 @@ private struct PhoneSubthoughtsView: View {
 private struct PatientRibbon: View {
     @ObservedObject var viewModel: ThoughtzViewModel
     var presentNewPatient: () -> Void
+    var presentArrangePatients: () -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -401,6 +424,13 @@ private struct PatientRibbon: View {
                     AddPatientCircle()
                 }
                 .buttonStyle(.plain)
+
+                Button(action: presentArrangePatients) {
+                    ArrangePatientsControl()
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.patients.count < 2)
+                .opacity(viewModel.patients.count < 2 ? 0.35 : 1)
 
                 ForEach(viewModel.patients) { patient in
                     Button(action: { viewModel.selectPatient(patient) }) {
@@ -415,6 +445,77 @@ private struct PatientRibbon: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 4)
         }
+    }
+}
+
+private struct PhoneArrangePatientsSheet: View {
+    @ObservedObject var viewModel: ThoughtzViewModel
+    @Binding var isPresented: Bool
+    @State private var arrangedPatients: [Patient]
+
+    init(viewModel: ThoughtzViewModel, isPresented: Binding<Bool>) {
+        self.viewModel = viewModel
+        _isPresented = isPresented
+        _arrangedPatients = State(initialValue: viewModel.patients)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(arrangedPatients) { patient in
+                    HStack(spacing: 12) {
+                        Circle()
+                            .fill(Color(uiColor: .secondarySystemBackground))
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
+                            )
+                            .frame(width: 36, height: 36)
+                            .overlay {
+                                Text(patient.emoji.isEmpty ? "🙂" : patient.emoji)
+                                    .font(.title3)
+                            }
+                        Text(patient.name)
+                        Spacer()
+                        Image(systemName: "line.3.horizontal")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+                .onMove(perform: movePatients)
+            }
+            .listStyle(.insetGrouped)
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("Arrange People")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { isPresented = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { saveArrangement() }
+                        .disabled(arrangedPatients.count < 2)
+                }
+            }
+        }
+        .onAppear {
+            arrangedPatients = viewModel.patients
+        }
+        .onChange(of: viewModel.patients) { _, newValue in
+            arrangedPatients = newValue
+        }
+    }
+
+    private func movePatients(from source: IndexSet, to destination: Int) {
+        arrangedPatients.move(fromOffsets: source, toOffset: destination)
+    }
+
+    private func saveArrangement() {
+        guard arrangedPatients.count > 1 else {
+            isPresented = false
+            return
+        }
+        viewModel.reorderPatients(arrangedPatients)
+        isPresented = false
     }
 }
 
@@ -457,6 +558,29 @@ private struct AddPatientCircle: View {
                     .foregroundStyle(.secondary)
             }
             Text("Nuevo")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(width: 60)
+        }
+    }
+}
+
+private struct ArrangePatientsControl: View {
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color(uiColor: .secondarySystemBackground))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16)
+                            .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
+                    )
+                    .frame(width: 56, height: 56)
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+            }
+            Text("Arrange")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(width: 60)

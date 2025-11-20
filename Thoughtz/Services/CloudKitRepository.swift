@@ -99,6 +99,12 @@ final class CloudKitRepository {
         _ = try await database.save(record)
     }
 
+    func upsertPatients(_ patients: [Patient]) async throws {
+        for patient in patients {
+            try await upsertPatient(patient)
+        }
+    }
+
     func deletePatient(id: Patient.ID) async throws {
         let recordID = makeRecordID(for: id)
         _ = try? await database.deleteRecord(withID: recordID)

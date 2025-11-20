@@ -231,6 +231,25 @@ final class ThoughtzViewModel: ObservableObject {
         }
     }
 
+    func reorderPatients(_ orderedPatients: [Patient]) {
+        guard orderedPatients.count == patients.count else { return }
+        let originalIDs = Set(patients.map { $0.id })
+        let newIDs = Set(orderedPatients.map { $0.id })
+        guard originalIDs == newIDs else { return }
+
+        var updatedPatients = orderedPatients
+        let total = orderedPatients.count
+        for index in updatedPatients.indices {
+            updatedPatients[index].sortIndex = Double(total - index)
+        }
+        patients = updatedPatients
+
+        let repository = self.repository
+        sync {
+            try await repository.upsertPatients(updatedPatients)
+        }
+    }
+
     @discardableResult
     func postThought() -> Thought? {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)

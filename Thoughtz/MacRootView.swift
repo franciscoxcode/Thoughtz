@@ -21,7 +21,10 @@ struct MacRootView: View {
     @State private var editingPatientID: Patient.ID?
     @State private var editingPatientName = ""
     @State private var editingPatientEmoji = "🙂"
+    @State private var isPresentingPatientArrange = false
+    @State private var arrangedPatients: [Patient] = []
     @State private var keyMonitor: Any?
+    @State private var draggingArrangedPatient: Patient?
     @FocusState private var mainComposerIsFocused: Bool
     @FocusState private var subComposerIsFocused: Bool
     @FocusState private var newPatientNameIsFocused: Bool
@@ -53,7 +56,7 @@ struct MacRootView: View {
             .padding(.vertical)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-            if viewModel.isPresentingNewPatient || editingPatientID != nil {
+            if viewModel.isPresentingNewPatient || editingPatientID != nil || isPresentingPatientArrange {
                 Color.black.opacity(0.25)
                     .ignoresSafeArea()
                     .onTapGesture(perform: dismissActiveOverlay)
@@ -63,6 +66,8 @@ struct MacRootView: View {
                         addPatientOverlay
                     } else if editingPatientID != nil {
                         editPatientOverlay
+                    } else if isPresentingPatientArrange {
+                        arrangePatientsOverlay
                     }
                 }
                 .transition(.scale.combined(with: .opacity))
@@ -70,6 +75,7 @@ struct MacRootView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: viewModel.isPresentingNewPatient)
         .animation(.easeInOut(duration: 0.2), value: editingPatientID)
+        .animation(.easeInOut(duration: 0.2), value: isPresentingPatientArrange)
         .onAppear {
             focusMainComposer()
             installKeyMonitor()
@@ -110,6 +116,8 @@ struct MacRootView: View {
         VStack(spacing: 12) {
             AddPatientButton(action: presentNewPatient)
 
+            arrangePatientsButton
+
             ScrollView {
                 VStack(spacing: 14) {
                     ForEach(viewModel.patients) { patient in
@@ -125,6 +133,24 @@ struct MacRootView: View {
             }
         }
         .frame(width: 70, alignment: .top)
+    }
+
+    private var arrangePatientsButton: some View {
+        Button(action: presentArrangePatients) {
+            VStack(spacing: 6) {
+                Image(systemName: "arrow.up.arrow.down.circle")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                Text("Arrange")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 70)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(viewModel.patients.count < 2)
+        .opacity(viewModel.patients.count < 2 ? 0.35 : 1)
     }
 
     private var addPatientOverlay: some View {
@@ -322,6 +348,67 @@ struct MacRootView: View {
         }
     }
 
+    private var arrangePatientsOverlay: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Arrange People")
+                .font(.headline)
+
+            Text("Drag to change the order in the sidebar.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(arrangedPatients) { patient in
+                        arrangeRow(for: patient)
+                            .onDrag {
+                                draggingArrangedPatient = patient
+                                return NSItemProvider(object: patient.id.uuidString as NSString)
+                            }
+                            .onDrop(
+                                of: [UTType.plainText],
+                                delegate: ArrangePatientDropDelegate(
+                                    targetPatient: patient,
+                                    patients: $arrangedPatients,
+                                    draggingPatient: $draggingArrangedPatient
+                                )
+                            )
+                    }
+
+                    Color.clear
+                        .frame(height: 1)
+                        .onDrop(
+                            of: [UTType.plainText],
+                            delegate: ArrangePatientDropDelegate(
+                                targetPatient: nil,
+                                patients: $arrangedPatients,
+                                draggingPatient: $draggingArrangedPatient
+                            )
+                        )
+                }
+            }
+            .frame(maxHeight: 320)
+
+            HStack {
+                Button("Cancel", role: .cancel, action: dismissArrangePatients)
+                    .buttonStyle(.bordered)
+
+                Spacer()
+
+                Button("Save", action: saveArrangedPatients)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(arrangedPatients.count < 2)
+            }
+        }
+        .padding(20)
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(sheetBackground)
+                .shadow(radius: 20)
+        )
+        .frame(maxWidth: 340)
+    }
+
     private var mainColumn: some View {
         VStack(spacing: 16) {
             let composerDisabled = selectedPatient == nil
@@ -414,6 +501,28 @@ struct MacRootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    private func arrangeRow(for patient: Patient) -> some View {
+        HStack(spacing: 12) {
+            EmojiAvatar(
+                emoji: patient.emoji,
+                size: 32,
+                strokeColor: Color.secondary.opacity(0.4),
+                strokeWidth: 1,
+                fillColor: Color.secondary.opacity(0.1)
+            )
+            Text(patient.name)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
     }
 
     @ViewBuilder
@@ -731,13 +840,16 @@ struct MacRootView: View {
     private func dismissActiveOverlay() {
         if viewModel.isPresentingNewPatient {
             dismissNewPatient()
-        } else {
+        } else if editingPatientID != nil {
             dismissEditPatient()
+        } else if isPresentingPatientArrange {
+            dismissArrangePatients()
         }
     }
 
     private func presentNewPatient() {
         dismissEditPatient()
+        dismissArrangePatients()
         viewModel.startNewPatient()
         mainComposerIsFocused = false
         subComposerIsFocused = false
@@ -800,6 +912,7 @@ struct MacRootView: View {
         if viewModel.isPresentingNewPatient {
             dismissNewPatient()
         }
+        dismissArrangePatients()
         editingPatientID = patient.id
         editingPatientName = patient.name
         let trimmedEmoji = patient.emoji.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -831,6 +944,32 @@ struct MacRootView: View {
         guard let editingPatientID else { return }
         viewModel.deletePatient(editingPatientID)
         dismissEditPatient()
+        focusMainComposer()
+    }
+
+    private func presentArrangePatients() {
+        guard viewModel.patients.count > 1 else { return }
+        arrangedPatients = viewModel.patients
+        dismissNewPatient()
+        dismissEditPatient()
+        isPresentingPatientArrange = true
+        mainComposerIsFocused = false
+        subComposerIsFocused = false
+    }
+
+    private func dismissArrangePatients() {
+        isPresentingPatientArrange = false
+        arrangedPatients = []
+        draggingArrangedPatient = nil
+    }
+
+    private func saveArrangedPatients() {
+        guard arrangedPatients.count > 1 else {
+            dismissArrangePatients()
+            return
+        }
+        viewModel.reorderPatients(arrangedPatients)
+        dismissArrangePatients()
         focusMainComposer()
     }
 
@@ -1114,6 +1253,45 @@ private struct RightClickCatcher: NSViewRepresentable {
         override func otherMouseDown(with event: NSEvent) {
             onRightClick?()
         }
+    }
+}
+
+private struct ArrangePatientDropDelegate: DropDelegate {
+    let targetPatient: Patient?
+    @Binding var patients: [Patient]
+    @Binding var draggingPatient: Patient?
+
+    func dropEntered(info: DropInfo) {
+        guard let draggingPatient else { return }
+        guard draggingPatient.id != targetPatient?.id else { return }
+        guard let fromIndex = patients.firstIndex(where: { $0.id == draggingPatient.id }) else { return }
+
+        let toIndex: Int
+        if let targetPatient,
+           let targetIndex = patients.firstIndex(where: { $0.id == targetPatient.id }) {
+            toIndex = targetIndex > fromIndex ? targetIndex + 1 : targetIndex
+        } else {
+            toIndex = patients.count
+        }
+
+        if toIndex != fromIndex && toIndex != fromIndex + 1 {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                patients.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: toIndex)
+            }
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingPatient = nil
+        return true
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggingPatient != nil
     }
 }
 
